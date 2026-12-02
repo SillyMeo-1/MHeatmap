@@ -15,25 +15,27 @@ import math
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+from . import styles
 
 APP_NAME = "MHeatmap"
-VERSION = "1.2.4"
+VERSION = "1.3.0"
 
 # ------------------------------------------------------------------ geometry
 TOP_MARGIN = 4
-ROW_HEIGHT = 104
-BAND_HEIGHT = 56
-BAND_SOLID = 40
+ROW_HEIGHT = 104          # classic_hybrid
+ROW_HEIGHT_TALL = 132     # gradient_curve / mirrored_wave
 BANNER_HEIGHT = 44
+THIN_BAND_HEIGHT = 8
 AXIS_COLUMN = 96
 RIGHT_PAD = 5
 STATS_WIDTH = 400
 MIN_WIDTH = 640
 MAX_WIDTH = 4096
 DEFAULT_WIDTH = 1380
-BAND_ALPHA = 212          # 色带主体固定不透明度（参考图实测 202）
-BAND_TAIL_ALPHA = 0.21    # 色带底部 16 行的不透明度比例
+BAND_ALPHA = 212          # 细色带与曲线的实色不透明度
 
 # ------------------------------------------------------------------ axes
 # (name, label colour, filename tokens)
@@ -500,46 +502,88 @@ def gradient_stops(actions, duration_ms: float) -> list[tuple[float, float]]:
     return merged
 
 
-def draw_band(image, actions, duration_ms, x, y, width) -> None:
-    """Heat band: funlib's speed gradient, one column per pixel, 21 % tail."""
-    if len(actions) < 2 or duration_ms <= 0 or width <= 0:
-        return
+def speed_profile(actions, duration_ms: float, width: int) -> np.ndarray:
+    """Absolute speed per pixel column, read off the funlib gradient stops."""
+    if width <= 0:
+        return np.zeros(1, dtype=np.float32)
     stops = gradient_stops(actions, duration_ms)
     if not stops:
-        return
+        return np.zeros(width, dtype=np.float32)
+    at = np.array([stop[0] for stop in stops], dtype=np.float32)
+    speed = np.array([stop[1] for stop in stops], dtype=np.float32)
+    x = (np.arange(width, dtype=np.float32) + 0.5) / width * duration_ms
+    return np.interp(x, at, speed).astype(np.float32)
+
+
+def position_profile(actions, duration_ms: float, width: int) -> np.ndarray:
+    """Position (0..100) per pixel column."""
+    if width <= 0 or len(actions) < 2:
+        return np.full(max(1, width), 50.0, dtype=np.float32)
+    at = np.array([item[0] for item in actions], dtype=np.float32)
+    pos = np.array([item[1] for item in actions], dtype=np.float32)
+    x = (np.arange(width, dtype=np.float32) + 0.5) / width * duration_ms
+    return np.interp(x, at, pos).astype(np.float32)
+
+
+def curve_colour(palette: str, speed: float, peak: float) -> tuple[int, int, int]:
+    """Colour for a speed value: absolute (funlib) or relative to the row peak (ramps)."""
+    entry = styles.PALETTES.get(palette, styles.PALETTES[styles.DEFAULT_PALETTE])
+    if entry["stops"] is None:
+        return speed_to_rgb(speed)
+    return styles.ramp_colour(palette, 0.0 if peak <= 0 else speed / peak)
+
+
+def band_columns(actions, duration_ms, width: int, palette: str):
+    """Per column (r, g, b, visible) interpolated from the funlib gradient stops."""
+    if width <= 0:
+        return []
+    stops = gradient_stops(actions, duration_ms)
+    if not stops:
+        return []
+    peak = max((speed for _at, speed in stops), default=0.0) or 1.0
     offsets = [clamp(at / duration_ms, 0.0, 1.0) for at, _speed in stops]
-    colours = [speed_to_rgb(speed) for _at, speed in stops]
-    opacities = [1.0 if speed >= 100 else max(0.0, speed) / 100.0 for _at, speed in stops]
+    speeds = [speed for _at, speed in stops]
+    opacities = [1.0 if speed >= 100 else max(0.0, speed) / 100.0 for speed in speeds]
+    colours = [curve_colour(palette, speed, peak) for speed in speeds]
 
     columns = []
     for column in range(width):
         moment = (column + 0.5) / width
         if moment <= offsets[0]:
-            red, green, blue = colours[0]
-            opacity = opacities[0]
+            rgb, opacity = colours[0], opacities[0]
         elif moment >= offsets[-1]:
-            red, green, blue = colours[-1]
-            opacity = opacities[-1]
+            rgb, opacity = colours[-1], opacities[-1]
         else:
             index = bisect.bisect_right(offsets, moment)
             left = index - 1
             span = offsets[index] - offsets[left]
             t = 1.0 if span <= 0 else (moment - offsets[left]) / span
-            left_rgb, right_rgb = colours[left], colours[index]
-            red = int(round(lerp(left_rgb[0], right_rgb[0], t)))
-            green = int(round(lerp(left_rgb[1], right_rgb[1], t)))
-            blue = int(round(lerp(left_rgb[2], right_rgb[2], t)))
+            first, second = colours[left], colours[index]
+            rgb = tuple(int(round(lerp(first[channel], second[channel], t)))
+                        for channel in range(3))
             opacity = lerp(opacities[left], opacities[index], t)
-        columns.append((red, green, blue, BAND_ALPHA if opacity > 0 else 0))
+        columns.append((rgb[0], rgb[1], rgb[2], opacity > 0))
+    return columns
 
-    data = []
-    for row in range(BAND_HEIGHT):
-        factor = 1.0 if row < BAND_SOLID else BAND_TAIL_ALPHA
-        for red, green, blue, alpha in columns:
-            data.append((red, green, blue, int(alpha * factor)))
-    band = Image.new("RGBA", (width, BAND_HEIGHT))
-    band.putdata(data)
-    image.alpha_composite(band, (x, y))
+
+def draw_thin_band(image, actions, duration_ms, x, y, width,
+                   height: int = THIN_BAND_HEIGHT, palette: str = styles.DEFAULT_PALETTE) -> None:
+    """Rounded heat capsule (classic_hybrid): the gradient, 8 px tall."""
+    columns = band_columns(actions, duration_ms, width, palette)
+    if not columns or height <= 0:
+        return
+    strip = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    pixels = strip.load()
+    for column, (red, green, blue, visible) in enumerate(columns):
+        if not visible:
+            continue
+        for row in range(height):
+            pixels[column, row] = (red, green, blue, BAND_ALPHA)
+    mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, height - 1),
+                                           radius=max(1, height // 2), fill=255)
+    strip.putalpha(ImageChops.multiply(strip.getchannel("A"), mask))
+    image.alpha_composite(strip, (x, y))
 
 
 def speed_lines(actions, merge_limit: int = 500):
@@ -569,7 +613,9 @@ def speed_lines(actions, merge_limit: int = 500):
     return [(item[0], item[1], item[2]) for item in lines]
 
 
-def draw_curve(image, actions, duration_ms, x, y, width, height) -> None:
+def draw_curve(image, actions, duration_ms, x, y, width, height,
+               palette: str = styles.DEFAULT_PALETTE) -> None:
+    """Position curve, each segment coloured by its own speed, plus the peak marker."""
     if len(actions) < 2 or duration_ms <= 0:
         return
     scale = 3
@@ -582,19 +628,41 @@ def draw_curve(image, actions, duration_ms, x, y, width, height) -> None:
         py = (1.0 - clamp(pos / 100.0, 0.0, 1.0)) * height * scale
         return (round(px), round(py))
 
-    for start, end, speed in speed_lines(actions):
-        rgb = speed_to_rgb(speed)
+    lines = speed_lines(actions)
+    peak = max((speed for _start, _end, speed in lines), default=0.0) or 1.0
+    for start, end, speed in lines:
+        rgb = curve_colour(palette, speed, peak)
         draw.line((point(start), point(end)), fill=(*rgb, 215), width=scale * 2)
+
+    if lines:
+        fastest = max(lines, key=lambda item: item[2])
+        middle = ((fastest[0][0] + fastest[1][0]) / 2.0,
+                  (fastest[0][1] + fastest[1][1]) / 2.0)
+        cx, cy = point(middle)
+        radius = 3.0 * scale
+        draw.ellipse((cx - radius - 2 * scale, cy - radius - 2 * scale,
+                      cx + radius + 2 * scale, cy + radius + 2 * scale),
+                     fill=(255, 255, 255, 225))
+        draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius),
+                     fill=(*curve_colour(palette, fastest[2], peak), 255))
+
     overlay = overlay.resize((width, height), Image.LANCZOS)
     image.alpha_composite(overlay, (x, y))
 
 
+def row_height(style: str) -> int:
+    return ROW_HEIGHT_TALL if style in ("gradient_curve", "mirrored_wave") else ROW_HEIGHT
+
+
 def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: int = 100,
-                 enabled=None) -> Image.Image:
+                 enabled=None, style: str = styles.DEFAULT_STYLE,
+                 palette: str = styles.DEFAULT_PALETTE) -> Image.Image:
     """Draw one image for a group of axis scripts.
 
     bg_opacity: 0 = fully transparent background, 100 = opaque.
     enabled: optional set of axis names to draw (default: every axis present).
+    style: gradient_curve / mirrored_wave / classic_hybrid.
+    palette: classic / sunset / cyber / funlib.
     """
     wanted = set(enabled) if enabled is not None else None
     rows = [axis for axis in AXES
@@ -603,7 +671,8 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
         raise ValueError("no axis scripts selected")
 
     width = int(clamp(int(width), MIN_WIDTH, MAX_WIDTH))
-    height = TOP_MARGIN + ROW_HEIGHT * len(rows)
+    row_px = row_height(style)
+    height = TOP_MARGIN + row_px * len(rows)
     bg_alpha = int(clamp(int(bg_opacity), 0, 100) * 255 // 100)
     image = Image.new("RGBA", (width, height), (0, 0, 0, bg_alpha))
     draw = ImageDraw.Draw(image)
@@ -620,17 +689,17 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
     duration = duration or 1.0
 
     for index, (axis_name, axis_colour, _tokens) in enumerate(rows):
-        y = TOP_MARGIN + index * ROW_HEIGHT
+        y = TOP_MARGIN + index * row_px
         actions, axis_duration = loaded[axis_name]
         use_duration = duration or axis_duration
 
         if bg_alpha:
-            draw.rectangle((0, y, width, y + ROW_HEIGHT), fill=(0, 0, 0, bg_alpha))
-        draw.rectangle((0, y, plot_x, y + ROW_HEIGHT), fill=(*axis_colour, 255))
+            draw.rectangle((0, y, width, y + row_px), fill=(0, 0, 0, bg_alpha))
+        draw.rectangle((0, y, plot_x, y + row_px), fill=(*axis_colour, 255))
         font_axis = load_font(56)
         while font_axis.size > 18 and draw.textlength(axis_name, font=font_axis) > plot_x - 10:
             font_axis = load_font(font_axis.size - 2)
-        draw.text((plot_x / 2, y + ROW_HEIGHT / 2), axis_name, font=font_axis,
+        draw.text((plot_x / 2, y + row_px / 2), axis_name, font=font_axis,
                   fill=(0, 0, 0, 255), anchor="mm")
 
         banner = Image.new("RGBA", (plot_w, BANNER_HEIGHT), (0, 0, 0, 0))
@@ -639,7 +708,29 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
         )
         image.alpha_composite(banner, (plot_x, y))
 
-        draw_band(image, actions, use_duration, plot_x, y, plot_w)
+        if bg_alpha < 102:
+            # keep the numbers readable when the PNG sits on a light page
+            capsule = Image.new("RGBA", (stats_w + 14, 42), (0, 0, 0, 0))
+            ImageDraw.Draw(capsule).rounded_rectangle(
+                (0, 0, stats_w + 13, 41), radius=9, fill=(15, 17, 21, 140))
+            image.alpha_composite(capsule, (plot_x + plot_w - stats_w - 11, y + 1))
+
+        plot_y = y + BANNER_HEIGHT + 4
+        plot_h = row_px - BANNER_HEIGHT - 8
+        if style == "classic_hybrid":
+            draw_thin_band(image, actions, use_duration, plot_x, plot_y, plot_w, palette=palette)
+            curve_y = plot_y + THIN_BAND_HEIGHT + 6
+            curve_h = max(8, row_px - (curve_y - y) - 6)
+            if plot_w > 0 and curve_h > 0:
+                fill = styles.position_fill(
+                    position_profile(actions, use_duration, plot_w), plot_w, curve_h)
+                image.alpha_composite(fill, (plot_x, curve_y))
+            draw_curve(image, actions, use_duration, plot_x, curve_y, plot_w, curve_h,
+                       palette=palette)
+        else:
+            speeds = speed_profile(actions, use_duration, plot_w)
+            row_image = styles.render_row(style, speeds, plot_w, plot_h, palette)
+            image.alpha_composite(row_image, (plot_x, plot_y))
 
         label = row_label(axes[axis_name])
         max_text = plot_w - stats_w - 24
@@ -657,9 +748,7 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
                        anchor="lt", blur=1.0, glow_alpha=190, stroke_width=1)
 
         draw_stats(image, plot_x + plot_w - stats_w - 4, y + 2, stats_w, actions, use_duration)
-        draw_curve(image, actions, use_duration, plot_x, y + BAND_HEIGHT + 4, plot_w,
-                   ROW_HEIGHT - BAND_HEIGHT - 8)
-        draw.line((plot_x, y + ROW_HEIGHT - 1, plot_x + plot_w, y + ROW_HEIGHT - 1),
+        draw.line((plot_x, y + row_px - 1, plot_x + plot_w, y + row_px - 1),
                   fill=(0, 150, 170, 255), width=1)
 
     return image

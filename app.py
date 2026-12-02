@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """MHeatmap — Funscript Heatmap Generator (GUI).
 
 English + 中文 UI, English by default, first launch asks for the language.
@@ -25,7 +25,7 @@ from tkinter import filedialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
-from mheatmap import core
+from mheatmap import core, styles
 from mheatmap.i18n import DEFAULT_LANGUAGE, LANGUAGES, text
 
 try:  # drag & drop is optional
@@ -38,22 +38,22 @@ except Exception:  # noqa: BLE001
     HAS_DND = False
 
 APP_TITLE = "MHeatmap"
-UI_VERSION = "1.2.4"
+UI_VERSION = "1.3.0"
 
 # ---------------------------------------------------------------- theme
-BG = "#0e1116"
-SURFACE = "#151922"
-CARD = "#1b2029"
-CARD_HOVER = "#232a35"
-FIELD = "#141922"
-BORDER = "#2a3140"
-TEXT = "#e8ecf3"
-MUTED = "#97a1b2"
-DIM = "#6b7484"
-ACCENT = "#5eead4"
-ACCENT_HOVER = "#8ff5e4"
-ACCENT_PRESS = "#3ecbb6"
-ACCENT_TEXT = "#06231f"
+BG = "#0f1115"
+SURFACE = "#161920"
+CARD = "#1e222b"
+CARD_HOVER = "#262c37"
+FIELD = "#141820"
+BORDER = "#2a303c"
+TEXT = "#f1f5f9"
+MUTED = "#94a3b8"
+DIM = "#64748b"
+ACCENT = "#3b82f6"
+ACCENT_HOVER = "#2563eb"
+ACCENT_PRESS = "#1d4ed8"
+ACCENT_TEXT = "#ffffff"
 WARM = "#f472b6"
 WARM_HOVER = "#f795c8"
 WARM_PRESS = "#d9559a"
@@ -62,7 +62,8 @@ OK = "#4ade80"
 WARN = "#fbbf24"
 ERR = "#f87171"
 CANVAS_BG = "#0b0e13"
-SELECT_BG = "#0f6f63"
+CANVAS_LIGHT = "#f3f4f6"
+SELECT_BG = "#1d4ed8"
 
 FONT_UI = "Segoe UI"
 FONT_MONO = "Consolas"
@@ -256,8 +257,9 @@ class Pill(tk.Canvas):
     }
 
     def __init__(self, master, text_, command=None, kind="plain", font_=None,
-                 width=120, height=34, radius=None):
+                 width=120, height=34, radius=None, dot=None):
         self._host_bg = master.cget("bg")
+        self._dot = dot
         super().__init__(master, width=width, height=height, bg=self._host_bg,
                          highlightthickness=0, bd=0, cursor="hand2")
         self._command = command
@@ -312,8 +314,14 @@ class Pill(tk.Canvas):
         pad = 1 if self._kind in ("plain", "soft", "ghost") else 0
         rounded_rect(self, 0.5 + pad, 0.5 + pad, width - 0.5 - pad, height - 0.5 - pad,
                      self._radius, fill=fill, outline="")
-        self.create_text(width / 2, height / 2 - 0.5, text=self._label,
-                         fill=label_colour, font=self._font)
+        item = self.create_text(width / 2, height / 2 - 0.5, text=self._label,
+                                fill=label_colour, font=self._font)
+        if self._dot:
+            box = self.bbox(item)
+            cx = box[0] - 9
+            cy = height / 2
+            self.create_oval(cx - 3.2, cy - 3.2, cx + 3.2, cy + 3.2,
+                             fill=self._dot, outline="", width=0)
 
     # ---- events
     def _on_enter(self, _event=None):
@@ -389,6 +397,17 @@ class App:
         self.axes_enabled = (set(stored_axes) if isinstance(stored_axes, list)
                              else {axis[0] for axis in core.AXES})
         self.out_override = str(self.settings.get("out_dir") or "")
+        stored_style = self.settings.get("style")
+        self.style = stored_style if stored_style in styles.STYLES else styles.DEFAULT_STYLE
+        stored_palette = self.settings.get("palette")
+        self.palette = (stored_palette if stored_palette in styles.PALETTES
+                        else styles.DEFAULT_PALETTE)
+        stored_canvas = self.settings.get("canvas_bg")
+        self.canvas_bg = stored_canvas if stored_canvas in ("dark", "light", "checker") else "dark"
+        self.queue_groups: list[dict] = []
+        self.queue_sel = -1
+        self._pending_show = 0
+        self._auto_job = None
 
         self.results: list[dict] = []
         self.current = -1
@@ -468,7 +487,11 @@ class App:
         self.root.option_add("*TCombobox*Listbox.background", CARD)
         self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
         self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-        self.root.option_add("*TCombobox*Listbox.selectForeground", ACCENT_TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        self.root.option_add("*TCombobox*Listbox*background", CARD)
+        self.root.option_add("*TCombobox*Listbox*foreground", TEXT)
+        self.root.option_add("*TCombobox*Listbox*selectBackground", SELECT_BG)
+        self.root.option_add("*TCombobox*Listbox*selectForeground", "#ffffff")
 
         style.configure(".", background=SURFACE, foreground=TEXT, fieldbackground=FIELD,
                         bordercolor=BORDER, lightcolor=FIELD, darkcolor=FIELD)
@@ -482,10 +505,20 @@ class App:
                         bordercolor=SURFACE, arrowcolor=MUTED, darkcolor=CARD, lightcolor=CARD,
                         width=px(9))
         style.map("Dark.Vertical.TScrollbar", background=[("active", CARD_HOVER)])
+        style.configure("Dark.TCombobox", fieldbackground=FIELD, background=CARD,
+                        foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER,
+                        lightcolor=FIELD, darkcolor=FIELD, padding=px(4))
+        style.map("Dark.TCombobox",
+                  fieldbackground=[("readonly", FIELD)],
+                  foreground=[("readonly", TEXT)],
+                  background=[("readonly", CARD)],
+                  selectbackground=[("readonly", FIELD)],
+                  selectforeground=[("readonly", TEXT)])
         style.configure("Dark.Horizontal.TProgressbar", troughcolor=FIELD, background=ACCENT,
                         bordercolor=FIELD, lightcolor=ACCENT, darkcolor=ACCENT, thickness=px(4))
-        style.configure("Dark.Horizontal.TScale", background=CARD, troughcolor=FIELD,
-                        bordercolor=CARD, lightcolor=ACCENT, darkcolor=ACCENT)
+        style.configure("Dark.Horizontal.TScale", background=CARD, troughcolor=BORDER,
+                        bordercolor=CARD, lightcolor=ACCENT, darkcolor=ACCENT,
+                        gripcount=0, sliderthickness=px(12))
 
     # ------------------------------------------------------------ language
     def _ask_language(self):
@@ -549,13 +582,15 @@ class App:
         self._build_status_bar()
 
         body = tk.Frame(self.root, bg=BG)
-        body.pack(fill="both", expand=True, padx=px(14), pady=(0, px(10)))
-        body.grid_columnconfigure(0, minsize=px(350))
+        body.pack(fill="both", expand=True, padx=px(12), pady=(0, px(6)))
+        body.grid_columnconfigure(0, weight=0, minsize=px(302))
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
-        self.sidebar = tk.Frame(body, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        self.sidebar = tk.Frame(body, bg=SURFACE, width=px(302),
+                                highlightthickness=1, highlightbackground=BORDER)
         self.sidebar.grid(row=0, column=0, sticky="nsew", padx=(0, px(10)))
+        self.sidebar.grid_propagate(False)
         self.preview = tk.Frame(body, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)
         self.preview.grid(row=0, column=1, sticky="nsew")
 
@@ -574,28 +609,31 @@ class App:
 
     def _build_header(self):
         header = tk.Frame(self.root, bg=BG)
-        header.pack(side="top", fill="x", padx=px(18), pady=(px(12), px(10)))
+        header.pack(side="top", fill="x", padx=px(16), pady=(px(10), px(8)))
 
-        mark = tk.Canvas(header, width=px(28), height=px(28), bg=BG, highlightthickness=0, bd=0)
-        mark.pack(side="left", padx=(0, px(10)))
-        rounded_rect(mark, 1, 1, px(27), px(27), px(7), fill=CARD, outline=BORDER)
+        mark = tk.Canvas(header, width=px(26), height=px(26), bg=BG, highlightthickness=0, bd=0)
+        mark.pack(side="left", padx=(0, px(9)))
+        rounded_rect(mark, 1, 1, px(25), px(25), px(7), fill=CARD, outline=BORDER)
         for index, colour in enumerate(((213, 126, 18), (16, 196, 53), (53, 153, 154))):
             y = px(7) + index * px(5)
-            mark.create_rectangle(px(7), y, px(21), y + px(3), fill="#{:02x}{:02x}{:02x}".format(*colour), width=0)
+            mark.create_rectangle(px(7), y, px(19), y + px(3),
+                                  fill="#{:02x}{:02x}{:02x}".format(*colour), width=0)
 
-        tk.Label(header, text="MHeatmap", bg=BG, fg=TEXT, font=font(16, "bold")).pack(side="left")
-        tk.Label(header, text=self._t("tagline"), bg=BG, fg=ACCENT,
-                 font=font(9, "bold")).pack(side="left", padx=(px(10), 0), pady=(px(5), 0))
+        tk.Label(header, text="MHeatmap", bg=BG, fg=TEXT, font=font(15, "bold")).pack(side="left")
+        tk.Label(header, text=f"v{UI_VERSION}", bg=BG, fg=DIM,
+                 font=font(8, "bold")).pack(side="left", padx=(px(8), 0), pady=(px(4), 0))
 
+        Pill(header, "＋ " + self._t("add_files"), self.choose_files, kind="soft",
+             font_=font(9, "bold"), width=px(116), height=px(26),
+             radius=px(7)).pack(side="right", padx=(px(8), 0))
         langs = tk.Frame(header, bg=BG)
         langs.pack(side="right")
         for code, label in LANGUAGES:
             selected = code == self.lang
-            pill = Pill(langs, label, lambda c=code: self._switch_language(c),
-                        kind="on" if selected else "ghost",
-                        font_=font(9, "bold" if selected else "normal"),
-                        width=px(74), height=px(28), radius=px(8))
-            pill.pack(side="left", padx=(px(4), 0))
+            Pill(langs, label, lambda c=code: self._switch_language(c),
+                 kind="on" if selected else "ghost",
+                 font_=font(9, "bold" if selected else "normal"),
+                 width=px(64), height=px(26), radius=px(7)).pack(side="left", padx=(px(4), 0))
 
     def _build_status_bar(self):
         bar = tk.Frame(self.root, bg="#0a0d12", height=px(30))
@@ -621,11 +659,11 @@ class App:
     # ------------------------------------------------------------ sidebar
     def _card(self, parent, title: str | None = None, top: int = 10):
         outer = tk.Frame(parent, bg=SURFACE)
-        outer.pack(fill="x", padx=px(12), pady=(px(top), 0))
-        card = tk.Frame(outer, bg=CARD)
+        outer.pack(fill="x", padx=px(10), pady=(px(top), 0))
+        card = tk.Frame(outer, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         card.pack(fill="x")
         inner = tk.Frame(card, bg=CARD)
-        inner.pack(fill="x", padx=px(12), pady=px(10))
+        inner.pack(fill="x", padx=px(10), pady=px(9))
         head = None
         if title:
             head = tk.Frame(inner, bg=CARD)
@@ -635,13 +673,37 @@ class App:
         return inner, head
 
     def _build_sidebar(self):
-        # -------- drop zone
-        holder = tk.Frame(self.sidebar, bg=SURFACE)
-        holder.pack(fill="x", padx=px(12), pady=(px(12), 0))
-        self.drop_zone = tk.Canvas(holder, height=px(78), bg=SURFACE,
+        self._build_actions()
+
+        shell = tk.Frame(self.sidebar, bg=SURFACE)
+        shell.pack(fill="both", expand=True)
+        self.side_canvas = tk.Canvas(shell, bg=SURFACE, highlightthickness=0, bd=0)
+        scroll = ttk.Scrollbar(shell, orient="vertical", command=self.side_canvas.yview,
+                               style="Dark.Vertical.TScrollbar")
+        self.side_canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.side_canvas.pack(side="left", fill="both", expand=True)
+        panel = tk.Frame(self.side_canvas, bg=SURFACE)
+        window = self.side_canvas.create_window((0, 0), window=panel, anchor="nw")
+        panel.bind("<Configure>", lambda _e: self.side_canvas.configure(
+            scrollregion=self.side_canvas.bbox("all")))
+        self.side_canvas.bind("<Configure>", lambda event: self.side_canvas.itemconfigure(
+            window, width=event.width))
+
+        self._build_drop_zone(panel)
+        self._build_queue_card(panel)
+        self._build_axes_card(panel)
+        self._build_style_card(panel)
+        self._build_export_card(panel)
+        self._bind_side_wheel()
+
+    def _build_drop_zone(self, parent):
+        holder = tk.Frame(parent, bg=SURFACE)
+        holder.pack(fill="x", padx=px(10), pady=(px(10), 0))
+        self.drop_zone = tk.Canvas(holder, height=px(64), bg=SURFACE,
                                    highlightthickness=0, bd=0, cursor="hand2")
         self.drop_zone.pack(fill="x")
-        self._drop_rect = rounded_rect(self.drop_zone, 1, 1, 1, 1, px(10), fill=FIELD, outline=BORDER)
+        self._drop_rect = rounded_rect(self.drop_zone, 1, 1, 1, 1, px(9), fill=FIELD, outline=BORDER)
         self.drop_hint = self.drop_zone.create_text(0, 0, text=self._t("drop_hint"),
                                                     fill=MUTED, font=font(9, "bold"))
         self.drop_sub = self.drop_zone.create_text(0, 0, text=self._t("drop_sub"),
@@ -650,121 +712,200 @@ class App:
         self.drop_zone.bind("<Enter>", lambda _e: self._drop_hover(True))
         self.drop_zone.bind("<Leave>", lambda _e: self._drop_hover(False))
 
-        # -------- inputs
-        inner, head = self._card(self.sidebar, self._t("inputs"), top=10)
+    def _build_queue_card(self, parent):
+        inner, head = self._card(parent, self._t("scripts"), top=10)
         self.input_count = tk.Label(head, text="", bg=CARD, fg=DIM, font=font(8))
         self.input_count.pack(side="right")
 
-        listbox_holder = tk.Frame(inner, bg=FIELD, highlightthickness=1, highlightbackground=BORDER)
-        listbox_holder.pack(fill="x")
-        self.listbox = tk.Listbox(listbox_holder, height=4, bg=FIELD, fg=TEXT, font=font(9), bd=0,
+        holder = tk.Frame(inner, bg=FIELD, highlightthickness=1, highlightbackground=BORDER)
+        holder.pack(fill="x")
+        self.listbox = tk.Listbox(holder, height=5, bg=FIELD, fg=TEXT, font=font(9), bd=0,
                                   highlightthickness=0, selectbackground=SELECT_BG,
-                                  selectforeground="#ffffff", activestyle="none", exportselection=False)
+                                  selectforeground="#ffffff", activestyle="none",
+                                  exportselection=False)
         self.listbox.pack(side="left", fill="both", expand=True, padx=px(4), pady=px(3))
-        bar = ttk.Scrollbar(listbox_holder, orient="vertical", command=self.listbox.yview,
+        bar = ttk.Scrollbar(holder, orient="vertical", command=self.listbox.yview,
                             style="Dark.Vertical.TScrollbar")
         bar.pack(side="right", fill="y")
         self.listbox.configure(yscrollcommand=bar.set)
-        self.listbox.bind("<<ListboxSelect>>", self._on_select)
+        self.listbox.bind("<<ListboxSelect>>", self._on_queue_select)
         self.listbox.bind("<Double-Button-1>", self._on_open_input)
 
         self.summary_var = tk.StringVar(value=self._t("summary_empty"))
         tk.Label(inner, textvariable=self.summary_var, bg=CARD, fg=DIM, font=font(8),
-                 anchor="w", justify="left", wraplength=px(290)).pack(fill="x", pady=(px(6), px(6)))
+                 anchor="w", justify="left", wraplength=px(248)).pack(fill="x", pady=(px(5), px(4)))
 
         row = tk.Frame(inner, bg=CARD)
         row.pack(fill="x")
         Pill(row, self._t("add_files"), self.choose_files, kind="plain",
-             font_=font(8, "bold"), width=px(86), height=px(26), radius=px(7)).pack(side="left")
+             font_=font(8, "bold"), width=px(80), height=px(24),
+             radius=px(6)).pack(side="left")
         Pill(row, self._t("add_folder"), self.choose_folder, kind="plain",
-             font_=font(8, "bold"), width=px(96), height=px(26), radius=px(7)).pack(side="left", padx=(px(6), 0))
+             font_=font(8, "bold"), width=px(88), height=px(24),
+             radius=px(6)).pack(side="left", padx=(px(5), 0))
         Pill(row, self._t("clear"), self.clear_inputs, kind="ghost",
-             font_=font(8), width=px(56), height=px(26), radius=px(7)).pack(side="right")
+             font_=font(8), width=px(48), height=px(24), radius=px(6)).pack(side="right")
 
-        # -------- axes
-        inner, head = self._card(self.sidebar, self._t("axes"), top=10)
+    def _build_axes_card(self, parent):
+        inner, head = self._card(parent, self._t("axes"), top=10)
         self.axes_hint = tk.Label(head, text="", bg=CARD, fg=DIM, font=font(8))
-        self.axes_hint.pack(side="right")
+        self.axes_hint.pack(side="right", padx=(0, px(6)))
+        Pill(head, self._t("l0_only"), self._select_l0_only, kind="ghost",
+             font_=font(8), width=px(54), height=px(20),
+             radius=px(5)).pack(side="right", padx=(0, px(3)))
+        Pill(head, self._t("all"), self._select_all_axes, kind="ghost",
+             font_=font(8), width=px(40), height=px(20),
+             radius=px(5)).pack(side="right", padx=(0, px(3)))
 
         grid = tk.Frame(inner, bg=CARD)
         grid.pack(fill="x")
         self.axis_pills = {}
-        for index, (axis_name, colour, _tokens) in enumerate(core.AXES):
-            pill = Pill(grid, axis_name, lambda name=axis_name: self._toggle_axis(name),
-                        kind="plain", font_=font(8, "bold"), width=px(46), height=px(26), radius=px(7))
-            row_index, column = divmod(index, 6)
-            pill.grid(row=row_index, column=column, padx=(0, px(4)), pady=(0, px(4)), sticky="w")
-            self.axis_pills[axis_name] = pill
+        colours = {axis[0]: axis[1] for axis in core.AXES}
+        for row_index, names in enumerate((("L0", "L1", "L2"), ("R0", "R1", "R2"),
+                                           ("vib", "pump"))):
+            for column, axis_name in enumerate(names):
+                pill = Pill(grid, axis_name, lambda name=axis_name: self._toggle_axis(name),
+                            kind="plain", font_=font(8, "bold"), width=px(78), height=px(26),
+                            radius=px(7),
+                            dot="#{:02x}{:02x}{:02x}".format(*colours[axis_name]))
+                pill.grid(row=row_index, column=column, padx=(0, px(4)), pady=(0, px(4)),
+                          sticky="w")
+                self.axis_pills[axis_name] = pill
 
-        # -------- settings
-        inner, head = self._card(self.sidebar, self._t("settings"), top=10)
+    def _build_style_card(self, parent):
+        inner, _head = self._card(parent, self._t("style"), top=10)
+        self.style_pills = {}
+        for name in styles.STYLES:
+            selected = name == self.style
+            pill = Pill(inner, styles.style_label(name, self.lang),
+                        lambda key=name: self._set_style(key),
+                        kind="on" if selected else "plain",
+                        font_=font(9, "bold"), width=px(240), height=px(28), radius=px(7))
+            pill.pack(fill="x", pady=(0, px(4)))
+            self.style_pills[name] = pill
+
+        row = tk.Frame(inner, bg=CARD)
+        row.pack(fill="x", pady=(px(4), 0))
+        tk.Label(row, text=self._t("palette"), bg=CARD, fg=MUTED, font=font(8),
+                 width=8, anchor="w").pack(side="left")
+        self.palette_var = tk.StringVar(value=styles.palette_label(self.palette, self.lang))
+        combo = ttk.Combobox(row, textvariable=self.palette_var, state="readonly",
+                             style="Dark.TCombobox",
+                             values=[styles.palette_label(key, self.lang)
+                                     for key in styles.PALETTES],
+                             font=font(8), width=17)
+        combo.pack(side="left", fill="x", expand=True)
+        combo.bind("<<ComboboxSelected>>", self._on_palette_selected)
+        self.palette_combo = combo
+
+    def _build_export_card(self, parent):
+        inner, _head = self._card(parent, self._t("export"), top=10)
 
         width_row = tk.Frame(inner, bg=CARD)
-        width_row.pack(fill="x", pady=(0, px(8)))
+        width_row.pack(fill="x", pady=(0, px(5)))
         tk.Label(width_row, text=self._t("width"), bg=CARD, fg=MUTED, font=font(8),
-                 width=9, anchor="w").pack(side="left")
+                 width=8, anchor="w").pack(side="left")
         self.width_var = tk.StringVar(value=str(self.width))
         ttk.Entry(width_row, textvariable=self.width_var, style="Dark.TEntry",
-                  font=font(9), width=8).pack(side="left")
+                  font=font(9), width=7).pack(side="left")
+
+        preset_row = tk.Frame(inner, bg=CARD)
+        preset_row.pack(fill="x", pady=(0, px(8)))
+        for value in (1080, 1380, 1920, 2560):
+            Pill(preset_row, str(value), lambda v=value: self._set_width(v), kind="ghost",
+                 font_=font(8), width=px(56), height=px(22),
+                 radius=px(5)).pack(side="left", padx=(0, px(3)))
 
         opacity_row = tk.Frame(inner, bg=CARD)
-        opacity_row.pack(fill="x", pady=(0, px(8)))
+        opacity_row.pack(fill="x", pady=(0, px(4)))
         tk.Label(opacity_row, text=self._t("bg_opacity"), bg=CARD, fg=MUTED, font=font(8),
                  width=9, anchor="w").pack(side="left")
         self.opacity_var = tk.DoubleVar(value=self.bg_opacity)
         self.opacity_scale = ttk.Scale(opacity_row, from_=0, to=100, orient="horizontal",
                                        variable=self.opacity_var, style="Dark.Horizontal.TScale",
-                                       command=self._on_opacity)
+                                       length=px(118), command=self._on_opacity)
         self.opacity_scale.pack(side="left", fill="x", expand=True)
         self.opacity_label = tk.Label(opacity_row, text=f"{self.bg_opacity}%", bg=CARD, fg=TEXT,
                                       font=font(8, "bold"), width=4, anchor="e")
         self.opacity_label.pack(side="right")
 
+        opacity_presets = tk.Frame(inner, bg=CARD)
+        opacity_presets.pack(fill="x", pady=(0, px(8)))
+        for value in (0, 50, 100):
+            Pill(opacity_presets, f"{value}%", lambda v=value: self._set_opacity(v),
+                 kind="ghost", font_=font(8), width=px(56), height=px(22),
+                 radius=px(5)).pack(side="left", padx=(0, px(3)))
+
         out_row = tk.Frame(inner, bg=CARD)
         out_row.pack(fill="x")
         tk.Label(out_row, text=self._t("output"), bg=CARD, fg=MUTED, font=font(8),
-                 width=9, anchor="w").pack(side="left")
+                 width=8, anchor="w").pack(side="left")
         self.out_var = tk.StringVar(value=self._out_text())
         tk.Label(out_row, textvariable=self.out_var, bg=CARD, fg=TEXT, font=font(8),
-                 anchor="w").pack(side="left", fill="x", expand=True)
+                 anchor="w", wraplength=px(150)).pack(side="left", fill="x", expand=True)
         Pill(out_row, self._t("change"), self.choose_out_dir, kind="ghost",
-             font_=font(8), width=px(52), height=px(24), radius=px(6)).pack(side="right")
+             font_=font(8), width=px(48), height=px(22),
+             radius=px(5)).pack(side="right")
         Pill(out_row, self._t("reset"), self.reset_out_dir, kind="ghost",
-             font_=font(8), width=px(46), height=px(24), radius=px(6)).pack(side="right", padx=(0, px(4)))
+             font_=font(8), width=px(40), height=px(22),
+             radius=px(5)).pack(side="right", padx=(0, px(3)))
 
-        # -------- actions (fixed at the bottom)
+    def _build_actions(self):
         footer = tk.Frame(self.sidebar, bg=SURFACE)
         footer.pack(side="bottom", fill="x")
         tk.Frame(footer, bg=BORDER, height=1).pack(fill="x")
         actions = tk.Frame(footer, bg=SURFACE)
-        actions.pack(fill="x", padx=px(12), pady=px(10))
+        actions.pack(fill="x", padx=px(10), pady=px(9))
         actions.grid_columnconfigure(0, weight=1)
         actions.grid_columnconfigure(1, weight=1)
 
         self.preview_button = Pill(actions, self._t("preview"), lambda: self._start("preview"),
                                    kind="plain", font_=font(10, "bold"),
-                                   width=px(148), height=px(38), radius=px(9))
+                                   width=px(140), height=px(36), radius=px(8))
         self.preview_button.grid(row=0, column=0, sticky="ew", padx=(0, px(5)))
         self.save_button = Pill(actions, self._t("save"), lambda: self._start("save"),
                                 kind="primary", font_=font(10, "bold"),
-                                width=px(148), height=px(38), radius=px(9))
+                                width=px(140), height=px(36), radius=px(8))
         self.save_button.grid(row=0, column=1, sticky="ew", padx=(px(5), 0))
 
         self.copy_button = Pill(actions, self._t("copy"), self.copy_image, kind="soft",
-                                font_=font(9), width=px(148), height=px(30), radius=px(8))
-        self.copy_button.grid(row=1, column=0, sticky="ew", padx=(0, px(5)), pady=(px(7), 0))
+                                font_=font(9), width=px(140), height=px(28), radius=px(7))
+        self.copy_button.grid(row=1, column=0, sticky="ew", padx=(0, px(5)), pady=(px(6), 0))
         self.merge_button = Pill(actions, self._t("merge"), lambda: self._start("merge"),
-                                 kind="soft", font_=font(9), width=px(148), height=px(30), radius=px(8))
-        self.merge_button.grid(row=1, column=1, sticky="ew", padx=(px(5), 0), pady=(px(7), 0))
+                                 kind="soft", font_=font(9), width=px(140), height=px(28),
+                                 radius=px(7))
+        self.merge_button.grid(row=1, column=1, sticky="ew", padx=(px(5), 0), pady=(px(6), 0))
+
+    @staticmethod
+    def _walk(widget):
+        yield widget
+        for child in widget.winfo_children():
+            yield from App._walk(child)
+
+    def _bind_side_wheel(self):
+        for widget in self._walk(self.sidebar):
+            try:
+                widget.bind("<MouseWheel>", self._side_wheel, add="+")
+            except tk.TclError:
+                continue
+
+    def _side_wheel(self, event):
+        if not getattr(self, "side_canvas", None) or not self.side_canvas.winfo_exists():
+            return
+        steps = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+        try:
+            self.side_canvas.yview_scroll(steps, "units")
+        except tk.TclError:
+            pass
 
     def _layout_drop_zone(self, event=None):
         width = self.drop_zone.winfo_width()
         height = self.drop_zone.winfo_height()
         if width <= 4 or height <= 4:
             return
-        self.drop_zone.coords(self._drop_rect, *self._rounded_points(1, 1, width - 1, height - 1, px(10)))
-        self.drop_zone.coords(self.drop_hint, width / 2, height / 2 - px(9))
-        self.drop_zone.coords(self.drop_sub, width / 2, height / 2 + px(12))
+        self.drop_zone.coords(self._drop_rect, *self._rounded_points(1, 1, width - 1, height - 1, px(9)))
+        self.drop_zone.coords(self.drop_hint, width / 2, height / 2 - px(8))
+        self.drop_zone.coords(self.drop_sub, width / 2, height / 2 + px(10))
 
     @staticmethod
     def _rounded_points(x1, y1, x2, y2, radius):
@@ -777,7 +918,7 @@ class App:
     def _drop_hover(self, active: bool, drop: bool = False):
         if not hasattr(self, "drop_zone") or not self.drop_zone.winfo_exists():
             return
-        fill = "#1c2b32" if active else FIELD
+        fill = "#1c2532" if active else FIELD
         outline = ACCENT if active else BORDER
         self.drop_zone.itemconfigure(self._drop_rect, fill=fill, outline=outline)
         if drop:
@@ -789,29 +930,9 @@ class App:
 
     # ------------------------------------------------------------ preview
     def _build_preview(self):
-        toolbar = tk.Frame(self.preview, bg=SURFACE)
-        toolbar.pack(fill="x", padx=px(12), pady=(px(10), px(8)))
-
-        self.zoom_label = tk.Label(toolbar, text="—", bg=SURFACE, fg=DIM, font=font(8, "bold"),
-                                   width=5)
-        self.zoom_label.pack(side="right", padx=(px(6), 0))
-        for label, command in (("100%", lambda: self.set_zoom(1.0)),
-                               ("＋", lambda: self.zoom_by(1.25)),
-                               (self._t("fit"), self.fit_zoom),
-                               ("－", lambda: self.zoom_by(0.8))):
-            Pill(toolbar, label, command, kind="ghost", font_=font(8),
-                 width=px(34) if len(label) <= 1 else px(52), height=px(24),
-                 radius=px(6)).pack(side="right", padx=(px(4), 0))
-
-        Pill(toolbar, self._t("open_folder"), self.open_out_dir, kind="ghost", font_=font(8),
-             width=px(88), height=px(24), radius=px(6)).pack(side="left", padx=(px(10), 0))
-        Pill(toolbar, self._t("clear_log"), self.clear_log, kind="ghost", font_=font(8),
-             width=px(52), height=px(24), radius=px(6)).pack(side="left", padx=(px(4), 0))
-        tk.Label(toolbar, text=self._t("zoom_hint"), bg=SURFACE, fg=DIM,
-                 font=font(8)).pack(side="left", padx=(px(12), 0))
-
-        holder = tk.Frame(self.preview, bg=CANVAS_BG, highlightthickness=1, highlightbackground=BORDER)
-        holder.pack(fill="both", expand=True, padx=px(12))
+        holder = tk.Frame(self.preview, bg=CANVAS_BG)
+        holder.pack(fill="both", expand=True, padx=px(10), pady=(px(10), px(4)))
+        self.canvas_holder = holder
         self.canvas = tk.Canvas(holder, bg=CANVAS_BG, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self._on_resize)
@@ -820,12 +941,37 @@ class App:
         self.canvas.bind("<MouseWheel>", self._on_wheel)
         self.canvas.bind("<Double-Button-1>", lambda _e: self.fit_zoom())
 
+        toolbar = tk.Frame(holder, bg="#1b2029", highlightthickness=1, highlightbackground=BORDER)
+        self.canvas_bar = toolbar
+        self.bg_pills = {}
+        for key in ("dark", "light", "checker"):
+            pill = Pill(toolbar, self._t(f"bg_{key}"), lambda k=key: self._set_canvas_bg(k),
+                        kind="on" if key == self.canvas_bg else "ghost",
+                        font_=font(8), width=px(52), height=px(22), radius=px(5))
+            pill.pack(side="left", padx=(px(4), 0), pady=px(4))
+            self.bg_pills[key] = pill
+
+        self.zoom_label = tk.Label(toolbar, text="—", bg="#1b2029", fg=MUTED,
+                                   font=font(8, "bold"), width=5)
+        self.zoom_label.pack(side="left", padx=(px(8), px(2)))
+        Pill(toolbar, self._t("fit"), self.fit_zoom, kind="ghost", font_=font(8),
+             width=px(40), height=px(22),
+             radius=px(5)).pack(side="left", padx=(0, px(3)), pady=px(4))
+        Pill(toolbar, "＋", lambda: self.zoom_by(1.25), kind="ghost", font_=font(8),
+             width=px(26), height=px(22),
+             radius=px(5)).pack(side="left", padx=(0, px(2)), pady=px(4))
+        Pill(toolbar, "－", lambda: self.zoom_by(0.8), kind="ghost", font_=font(8),
+             width=px(26), height=px(22),
+             radius=px(5)).pack(side="left", padx=(0, px(4)), pady=px(4))
+        toolbar.place(relx=1.0, rely=0.0, x=-px(10), y=px(10), anchor="ne")
+        toolbar.lift()
+
         log_holder = tk.Frame(self.preview, bg=SURFACE)
-        log_holder.pack(fill="x", padx=px(12), pady=(px(8), px(10)))
-        self.log_text = tk.Text(log_holder, height=4, bg=FIELD, fg=MUTED, insertbackground=TEXT,
+        log_holder.pack(fill="x", padx=px(10), pady=(px(2), px(8)))
+        self.log_text = tk.Text(log_holder, height=3, bg=FIELD, fg=MUTED, insertbackground=TEXT,
                                 bd=0, highlightthickness=1, highlightbackground=BORDER,
                                 font=font(9, mono=True), wrap="word", state="disabled",
-                                padx=px(9), pady=px(6))
+                                padx=px(9), pady=px(5))
         self.log_text.pack(side="left", fill="both", expand=True)
         log_bar = ttk.Scrollbar(log_holder, orient="vertical", command=self.log_text.yview,
                                 style="Dark.Vertical.TScrollbar")
@@ -906,49 +1052,59 @@ class App:
     def _refresh_list(self):
         if not hasattr(self, "listbox"):
             return
+        files = core.collect_inputs(self.inputs) if self.inputs else []
+        self.queue_groups = core.group_files(files) if files else []
         self.listbox.delete(0, "end")
-        for index, raw in enumerate(self.inputs, 1):
-            path = Path(raw)
-            kind = "DIR " if path.is_dir() else "FILE"
-            self.listbox.insert("end", f"{index:02d}  {kind}  {path.name or path}")
+        for index, group in enumerate(self.queue_groups, 1):
+            present = " ".join(axis for axis in ("L0", "L1", "L2", "R0", "R1", "R2", "vib", "pump")
+                               if axis in group["axes"])
+            self.listbox.insert("end", f"{index:02d}  {group['label']}   {present}")
+        if self.queue_groups:
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(0)
+            self.queue_sel = 0
+        else:
+            self.queue_sel = -1
         self._refresh_summary()
 
     def _refresh_summary(self):
         if not hasattr(self, "summary_var"):
             return
         files = core.collect_inputs(self.inputs) if self.inputs else []
-        groups = core.group_files(files) if files else []
         if not self.inputs:
             self.summary_var.set(self._t("summary_empty"))
         else:
-            self.summary_var.set(self._t("summary", n=len(self.inputs), m=len(files), k=len(groups)))
+            self.summary_var.set(self._t("summary", n=len(self.inputs), m=len(files),
+                                        k=len(self.queue_groups)))
         if hasattr(self, "input_count"):
             self.input_count.configure(text=str(len(self.inputs)) if self.inputs else "")
         self._refresh_axis_pills()
 
-    def _on_select(self, _event=None):
+    def _on_queue_select(self, _event=None):
         selection = self.listbox.curselection()
-        if selection and 0 <= selection[0] < len(self.inputs):
-            self.status_var.set(self.inputs[selection[0]])
+        if not selection:
+            return
+        self.queue_sel = selection[0]
+        if (0 <= self.queue_sel < len(self.results)
+                and self.results[self.queue_sel].get("image") is not None):
+            self._show(self.queue_sel)
+        elif self.inputs and not self.busy:
+            self._pending_show = self.queue_sel
+            self._start("preview")
 
     def _on_open_input(self, _event=None):
         selection = self.listbox.curselection()
-        if not selection or not (0 <= selection[0] < len(self.inputs)):
+        if not selection or not (0 <= selection[0] < len(self.queue_groups)):
             return
-        path = Path(self.inputs[selection[0]])
-        folder = path if path.is_dir() else path.parent
         try:
-            os.startfile(str(folder))
+            os.startfile(str(Path(self.queue_groups[selection[0]]["folder"])))
         except Exception:  # noqa: BLE001
             pass
 
     # ------------------------------------------------------------ axes
     def _available_axes(self) -> set:
-        if not self.inputs:
-            return set()
-        groups = core.group_files(core.collect_inputs(self.inputs))
         available = set()
-        for group in groups:
+        for group in self.queue_groups:
             available.update(group["axes"].keys())
         return available
 
@@ -977,6 +1133,21 @@ class App:
             self.axes_enabled.add(name)
         self._save_ui_settings()
         self._refresh_axis_pills()
+        self._schedule_preview()
+
+    def _select_all_axes(self):
+        self.axes_enabled = set(self._available_axes())
+        self._save_ui_settings()
+        self._refresh_axis_pills()
+        self._schedule_preview()
+
+    def _select_l0_only(self):
+        if "L0" not in self._available_axes():
+            return
+        self.axes_enabled = {"L0"}
+        self._save_ui_settings()
+        self._refresh_axis_pills()
+        self._schedule_preview()
 
     # ------------------------------------------------------------ settings
     def _first_folder(self) -> Path | None:
@@ -1030,7 +1201,72 @@ class App:
             return
         if hasattr(self, "opacity_label"):
             self.opacity_label.configure(text=f"{self.bg_opacity}%")
+        self._schedule_preview()
+
+    def _set_opacity(self, value: int):
+        if hasattr(self, "opacity_var"):
+            self.opacity_var.set(value)
+        self._on_opacity(value)
+
+    def _set_width(self, value: int):
+        if hasattr(self, "width_var"):
+            self.width_var.set(str(value))
+        self.width = int(value)
         self._save_ui_settings()
+        if self.inputs and not self.busy:
+            self._start("preview")
+
+    def _set_style(self, key: str):
+        if key not in styles.STYLES:
+            return
+        self.style = key
+        for name, pill in getattr(self, "style_pills", {}).items():
+            pill.set_kind("on" if name == key else "plain")
+        self._save_ui_settings()
+        self._schedule_preview()
+
+    def _set_palette(self, key: str):
+        if key not in styles.PALETTES:
+            return
+        self.palette = key
+        if hasattr(self, "palette_var"):
+            self.palette_var.set(styles.palette_label(key, self.lang))
+        self._save_ui_settings()
+        self._schedule_preview()
+
+    def _on_palette_selected(self, _event=None):
+        for key in styles.PALETTES:
+            if styles.palette_label(key, self.lang) == self.palette_var.get():
+                self._set_palette(key)
+                return
+
+    def _set_canvas_bg(self, key: str):
+        if key not in ("dark", "light", "checker"):
+            return
+        self.canvas_bg = key
+        for name, pill in getattr(self, "bg_pills", {}).items():
+            pill.set_kind("on" if name == key else "ghost")
+        self._bg_key = None
+        self._save_ui_settings()
+        self._draw()
+
+    def _schedule_preview(self, delay: int = 140):
+        if getattr(self, "_auto_job", None):
+            try:
+                self.root.after_cancel(self._auto_job)
+            except Exception:  # noqa: BLE001
+                pass
+        self._auto_job = None
+        if not self.inputs or self.busy:
+            return
+        self._auto_job = self.root.after(delay, self._auto_preview)
+
+    def _auto_preview(self):
+        self._auto_job = None
+        if not self.inputs or self.busy:
+            return
+        self._save_ui_settings()
+        self._start("preview")
 
     def _save_ui_settings(self):
         self.settings.update(
@@ -1038,6 +1274,9 @@ class App:
             width=self.width,
             bg_opacity=self.bg_opacity,
             axes=sorted(self.axes_enabled),
+            style=self.style,
+            palette=self.palette,
+            canvas_bg=self.canvas_bg,
         )
         save_settings(self.settings)
 
@@ -1084,6 +1323,7 @@ class App:
         self.bg_opacity = max(0, min(100, int(round(self.opacity_var.get()))))
         self._save_ui_settings()
 
+        self._pending_show = self.queue_sel if self.queue_sel >= 0 else 0
         enabled = self._selected_axes()
         if not enabled:
             message = self._t("no_axis")
@@ -1107,13 +1347,15 @@ class App:
         self._start_pulse()
         thread = threading.Thread(
             target=self._work,
-            args=(groups, out_dir, action, set(enabled), self.width, self.bg_opacity),
+            args=(groups, out_dir, action, set(enabled), self.width, self.bg_opacity,
+                  self.style, self.palette),
             daemon=True,
         )
         thread.start()
         self.root.after(60, self._poll)
 
-    def _work(self, groups, out_dir: Path, action: str, enabled, width: int, opacity: int):
+    def _work(self, groups, out_dir: Path, action: str, enabled, width: int, opacity: int,
+              style: str, palette: str):
         results = []
         merged_count = 0
         for index, group in enumerate(groups, 1):
@@ -1129,7 +1371,7 @@ class App:
                                     "merged": merged_path, "ok": True})
                 else:
                     image = core.render_group(group["axes"], width, bg_opacity=opacity,
-                                              enabled=enabled)
+                                              enabled=enabled, style=style, palette=palette)
                     path = None
                     if action == "save":
                         suffix = "" if opacity >= 100 else f"_bg{opacity}"
@@ -1187,7 +1429,8 @@ class App:
             self.status_var.set(self._t("failed", msg="—"))
             self.toast.show(self._t("failed", msg="—"), "err")
             return
-        self._show(0)
+        index = self._pending_show if 0 <= self._pending_show < len(ok) else 0
+        self._show(index)
         if action == "save":
             message = self._t("saved", n=len(ok), path=out_dir)
             self.status_var.set(message)
@@ -1251,11 +1494,14 @@ class App:
         self._image_item = None
         width = max(canvas.winfo_width(), px(80))
         height = max(canvas.winfo_height(), px(80))
+        self._paint_background(width, height)
+
         if self.image is None:
+            fg = DIM if getattr(self, "canvas_bg", "dark") != "light" else "#94a3b8"
             canvas.create_text(width / 2, height / 2 - px(12), text="MHeatmap",
-                               fill=DIM, font=font(16, "bold"))
+                               fill=fg, font=font(16, "bold"))
             canvas.create_text(width / 2, height / 2 + px(16),
-                               text=self._t("drop_hint"), fill=DIM, font=font(9))
+                               text=self._t("drop_hint"), fill=fg, font=font(9))
             self.zoom_label.configure(text="—")
             return
 
@@ -1266,16 +1512,42 @@ class App:
         self._last_scale = scale
         target = (max(1, int(round(source_w * scale))), max(1, int(round(source_h * scale))))
 
-        display = self.image
-        if self.image.mode == "RGBA" and self.image.getchannel("A").getextrema()[0] < 255:
-            if self._board is None or self._board.size != self.image.size:
-                self._board = checkerboard(self.image.size)
-            display = Image.alpha_composite(self._board, self.image)
-        resized = display.resize(target, Image.LANCZOS)
+        resized = self._display_image().resize(target, Image.LANCZOS)
         self._photo = ImageTk.PhotoImage(resized, master=self.root)
         self._image_pos = self._clamp((width - target[0]) / 2, (height - target[1]) / 2)
         self._image_item = canvas.create_image(*self._image_pos, image=self._photo, anchor="nw")
         self.zoom_label.configure(text=f"{round(scale * 100)}%")
+        if getattr(self, "canvas_bar", None) is not None:
+            self.canvas_bar.lift()
+
+    def _paint_background(self, width, height):
+        mode = getattr(self, "canvas_bg", "dark")
+        if mode == "checker":
+            if getattr(self, "_bg_key", None) != (width, height):
+                board = checkerboard((width, height), 14, light=(210, 212, 218),
+                                     dark=(176, 178, 186))
+                self._bg_photo = ImageTk.PhotoImage(board, master=self.root)
+                self._bg_key = (width, height)
+            self.canvas.create_image(0, 0, image=self._bg_photo, anchor="nw")
+            return
+        colour = CANVAS_LIGHT if mode == "light" else CANVAS_BG
+        self.canvas.configure(bg=colour)
+        self.canvas.create_rectangle(0, 0, width, height, fill=colour, outline="")
+
+    def _display_image(self):
+        image = self.image
+        if image is None or image.mode != "RGBA":
+            return image
+        if image.getchannel("A").getextrema()[0] == 255:
+            return image
+        mode = getattr(self, "canvas_bg", "dark")
+        if mode == "checker":
+            board = checkerboard(image.size, 14, light=(210, 212, 218), dark=(176, 178, 186))
+        elif mode == "light":
+            board = Image.new("RGBA", image.size, (243, 244, 246, 255))
+        else:
+            board = Image.new("RGBA", image.size, (11, 14, 19, 255))
+        return Image.alpha_composite(board, image)
 
     def _clamp(self, x, y):
         view_w, view_h = self.canvas.winfo_width(), self.canvas.winfo_height()
@@ -1400,7 +1672,7 @@ def selftest(paths) -> int:
 
         if not (image.width == core.DEFAULT_WIDTH and alpha[0] == 255
                 and t_alpha[0] == 0 and half.getpixel((0, 0))[3] == 127
-                and subset.height == core.TOP_MARGIN + core.ROW_HEIGHT):
+                and subset.height == core.TOP_MARGIN + core.row_height(styles.DEFAULT_STYLE)):
             ok = False
     print("selftest", "OK" if ok else "FAILED")
     return 0 if ok else 1

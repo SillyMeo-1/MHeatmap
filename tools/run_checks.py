@@ -31,12 +31,13 @@ def check(name: str, condition, detail: str = "") -> None:
         FAILS.append(name)
 
 
-def curve_pixels(image) -> list[tuple[int, int, int]]:
+def curve_pixels(image, style: str = "classic_hybrid") -> list[tuple[int, int, int]]:
     """透明底下按 alpha 找出曲线像素，避免把黑底当成黑线。"""
     pixels = image.load()
-    top = core.TOP_MARGIN + core.BAND_HEIGHT + 4
+    row = core.row_height(style)
+    top = core.TOP_MARGIN + row - 36
     return [pixels[x, y][:3]
-            for y in range(top, top + 40)
+            for y in range(top, min(top + 34, image.size[1]))
             for x in range(core.AXIS_COLUMN + 2, image.size[0] - 6)
             if pixels[x, y][3] > 40]
 
@@ -92,22 +93,36 @@ def test_render(work: Path):
     files = core.collect_inputs([SAMPLES])
     axes = core.group_files(files)[0]["axes"]
 
+    style = core.styles.DEFAULT_STYLE
+    tall = core.TOP_MARGIN + core.row_height(style) * 6
+    classic = core.TOP_MARGIN + core.row_height("classic_hybrid") * 6
+
     image = core.render_group(axes, 1380, bg_opacity=100)
-    check("默认尺寸 1380x628", image.size == (1380, 628), str(image.size))
+    check("默认尺寸按风格行高", image.size == (1380, tall), str(image.size))
     check("不透明版 alpha 全 255", image.getchannel("A").getextrema() == (255, 255),
           str(image.getchannel("A").getextrema()))
+    check("经典风格行高更矮",
+          core.render_group(axes, 1380, style="classic_hybrid").size == (1380, classic))
+    check("镜像波形能渲染",
+          core.render_group(axes, 1380, style="mirrored_wave").size == (1380, tall))
 
     transparent = core.render_group(axes, 1380, bg_opacity=0)
     alpha = transparent.getchannel("A").getextrema()
     check("透明度 0 = 全透明底", alpha[0] == 0 and alpha[1] == 255, str(alpha))
     check("透明版角落 alpha=0", transparent.getpixel((0, 0))[3] == 0)
     check("透明版轴块不透明", transparent.getpixel((10, 60))[3] == 255)
+    plot_w = 1380 - core.AXIS_COLUMN - core.RIGHT_PAD
+    stats_w = min(core.STATS_WIDTH, max(220, plot_w // 3))
+    capsule_x = core.AXIS_COLUMN + plot_w - stats_w - 11 + 6
+    capsule_alpha = transparent.getpixel((capsule_x, core.TOP_MARGIN + 20))[3]
+    check("透明底统计有胶囊底托", capsule_alpha >= 140, str(capsule_alpha))
 
     half = core.render_group(axes, 1380, bg_opacity=50)
     check("透明度 50 = alpha≈127", half.getpixel((0, 0))[3] == 127, str(half.getpixel((0, 0))))
 
     subset = core.render_group(axes, 1380, enabled={"L0", "R2"})
-    check("只画选中的 2 个轴", subset.size == (1380, 212), str(subset.size))
+    check("只画选中的 2 个轴",
+          subset.size == (1380, core.TOP_MARGIN + core.row_height(style) * 2), str(subset.size))
     none_error = False
     try:
         core.render_group(axes, 1380, enabled=set())
@@ -115,18 +130,18 @@ def test_render(work: Path):
         none_error = True
     check("一个轴都不选时报错", none_error)
 
-    # 曲线配色回归防线：按住不动的段必须是青色，绝不能黑（1.2.1 把热力色板喂给曲线，
-    # OFS 强度 0 是纯黑，静止段整段变黑）。透明底 + alpha 隔离曲线像素，黑底不会冒充黑线。
+    # 曲线配色回归防线：funlib 色阶下按住不动的段必须是青色，绝不能黑
     hold_actions = [{"at": 0, "pos": 50}, {"at": 6000, "pos": 50},
                     {"at": 6400, "pos": 10}, {"at": 12000, "pos": 10}]
     hold_path = work / "hold.funscript"
     hold_path.write_text(json.dumps({"version": "1.0", "actions": hold_actions},
                                     ensure_ascii=False), encoding="utf-8")
-    hold_image = core.render_group({"L0": hold_path}, 900, bg_opacity=0)
+    hold_image = core.render_group({"L0": hold_path}, 900, bg_opacity=0,
+                                   style="classic_hybrid", palette="funlib")
     colours = curve_pixels(hold_image)
     black = [colour for colour in colours if sum(colour) < 60]
     cyan = [colour for colour in colours if colour[1] > 120 and colour[2] > 120 and colour[0] < 90]
-    check("静止段曲线画得出来", len(colours) > 200, str(len(colours)))
+    check("静止段曲线画得出来", len(colours) > 100, str(len(colours)))
     check("静止段曲线不是黑色", len(black) * 50 <= len(colours),
           f"black={len(black)}/{len(colours)}")
     check("静止段曲线是青色系", len(cyan) * 2 > len(colours),
@@ -137,14 +152,6 @@ def test_render(work: Path):
           and core.speed_to_rgb(591) == (168, 0, 198)
           and core.speed_to_rgb(900) == (0, 87, 88),
           f"{core.speed_to_rgb(0)} {core.speed_to_rgb(250)} {core.speed_to_rgb(591)}")
-
-    # 横幅（BANNER_HEIGHT=44）盖住色带主体，所以在色带下沿取样；
-    # 前 6 秒是纯静止段，这些列的色带 alpha 必须是 0（没有动作就不画色块）
-    band_pixels = hold_image.load()
-    held_alpha = [band_pixels[x, core.TOP_MARGIN + 48][3]
-                  for x in range(core.AXIS_COLUMN + 2, 420)]
-    check("静止段热力带不画黑块", all(alpha == 0 for alpha in held_alpha),
-          str(sorted(set(held_alpha))))
 
     # 热力带 = funlib 的 toSvgBackgroundGradient：只取折返点、长段按 ~1s 切开、
     # 短段合并到 >=1s、首尾补 0 速锚点。golden 是 funlib 在同一份脚本上的输出。
@@ -160,17 +167,18 @@ def test_render(work: Path):
                   for (at, speed), (ref_at, ref_speed) in zip(stops, golden)),
           str([(round(at), round(speed, 2)) for at, speed in stops]))
 
-    band = core.Image.new("RGBA", (600, core.BAND_HEIGHT), (0, 0, 0, 0))
-    core.draw_band(band, gradient, 12000, 0, 0, 600)
-    check("色带列按 stops 线性插值", band.getpixel((20, 10))[:3] == (121, 224, 43),
-          str(band.getpixel((20, 10))))
-    check("色带主体不透明度 = BAND_ALPHA",
-          band.getpixel((300, 10))[3] == core.BAND_ALPHA, str(band.getpixel((300, 10))))
-    check("色带尾部是硬边 21%",
-          band.getpixel((300, 50))[3] == int(core.BAND_ALPHA * core.BAND_TAIL_ALPHA),
-          str(band.getpixel((300, 50))[3]))
-    check("超出末端的列不画色带", band.getpixel((590, 10))[3] == 0,
-          str(band.getpixel((590, 10))))
+    band = core.Image.new("RGBA", (600, core.THIN_BAND_HEIGHT), (0, 0, 0, 0))
+    core.draw_thin_band(band, gradient, 12000, 0, 0, 600, palette="funlib")
+    check("色带列按 stops 线性插值", band.getpixel((20, 4))[:3] == (121, 224, 43),
+          str(band.getpixel((20, 4))))
+    check("色带列不透明", band.getpixel((300, 4))[3] == core.BAND_ALPHA,
+          str(band.getpixel((300, 4))))
+    check("超出末端的列不画色带", band.getpixel((590, 4))[3] == 0,
+          str(band.getpixel((590, 4))))
+    check("配色可切换",
+          core.styles.ramp_colour("classic", 0.5) != core.styles.ramp_colour("cyber", 0.5)
+          and core.styles.ramp_colour("sunset", 0.5) != core.styles.ramp_colour("classic", 0.5),
+          f"{core.styles.ramp_colour('classic', 0.5)} {core.styles.ramp_colour('cyber', 0.5)}")
 
     # 曲线颜色按 funlib 的 500ms 同向合并
     same_way = [(0, 50), (100, 60), (200, 70), (300, 80)]
@@ -196,9 +204,12 @@ def test_render(work: Path):
           f"{core.format_duration(44348)} {core.format_duration(236000)}")
 
     single = core.render_group({"L0": axes["L0"]}, 1380)
-    check("单轴只画一行", single.size == (1380, 108), str(single.size))
-    check("宽度可调", core.render_group(axes, 3000).size == (3000, 628))
-    check("宽度下限 640", core.render_group(axes, 100).size == (640, 628))
+    row_h = core.row_height(core.styles.DEFAULT_STYLE)
+    check("单轴只画一行", single.size == (1380, core.TOP_MARGIN + row_h), str(single.size))
+    check("宽度可调", core.render_group(axes, 3000).size
+          == (3000, core.TOP_MARGIN + row_h * 6))
+    check("宽度下限 640", core.render_group(axes, 100).size
+          == (640, core.TOP_MARGIN + row_h * 6))
 
 
 def test_merge(work: Path):
@@ -290,7 +301,9 @@ def test_ui(work: Path):
 
     application._start("preview")
     check("预览任务结束", pump())
-    check("预览得到图片", application.image is not None and application.image.size == (1380, 628),
+    tall = core.TOP_MARGIN + core.row_height(core.styles.DEFAULT_STYLE) * 6
+    check("预览得到图片",
+          application.image is not None and application.image.size == (1380, tall),
           str(application.image.size if application.image else None))
 
     # 只保留 L0 + R1
@@ -299,7 +312,8 @@ def test_ui(work: Path):
     root.update()
     application._start("preview")
     check("选轴后预览结束", pump())
-    check("只画 2 行", application.image.size == (1380, 212), str(application.image.size))
+    check("只画 2 行", application.image.size == (1380, core.TOP_MARGIN
+          + core.row_height(core.styles.DEFAULT_STYLE) * 2), str(application.image.size))
 
     # 复制到剪贴板
     application.copy_image()

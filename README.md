@@ -4,9 +4,9 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Funscript Heatmap Generator** — a small desktop app that turns `.funscript`
-files into one row-per-axis heatmap (filename banner, speed stats, heat band,
-speed curve), with axis selection, an adjustable background opacity and an
-optional multi-axis `.funscript` export.
+files into one row-per-axis heatmap (filename banner, speed stats, speed visuals),
+with three visual styles, four palettes, axis selection, an adjustable background
+opacity and an optional multi-axis `.funscript` export.
 
 English + 中文 UI. **English by default**; the first launch asks which language
 you want, and you can switch anytime from the top bar.
@@ -39,7 +39,8 @@ py -3 app.py
 MHeatmap/
 ├─ app.py                  # Tkinter UI (bilingual, first-run language picker)
 ├─ mheatmap/
-│  ├─ core.py              # funscript parsing + rendering (Pillow only)
+│  ├─ core.py              # funscript parsing, stats, merge, row layout
+│  ├─ styles.py            # gradient curve / mirrored wave renderers (NumPy)
 │  ├─ i18n.py              # English / 中文 strings
 │  └─ __init__.py
 ├─ assets/
@@ -62,9 +63,26 @@ MHeatmap/
 
 - **One image per script set**: every axis gets a row (L0/L1/L2/R0/R1/R2 + vib/pump),
   with a translucent filename banner (`name.surge.funscript::surge`),
-  Duration / Actions / MaxSpeed / AvgSpeed stats, a heat band and a speed curve.
-- **Pick the axes**: toggle the L0…R2 pills; only the chosen axes are drawn and
-  the image height follows (fewer axes → shorter image).
+  Duration / Actions / MaxSpeed / AvgSpeed stats and a speed visual.
+- **Three visual styles**
+  - *Gradient curve* (default) — the smoothed speed becomes a mountain silhouette,
+    coloured by speed, with a soft fill and a bright rim.
+  - *Mirrored wave* — an audio-style wave mirrored around the row centre.
+  - *Classic hybrid* — the heat capsule on top plus the position curve, with the
+    fastest segment marked by a dot.
+- **Four palettes**: `Classic`, `Sunset` and `Cyber Neon` ramps, plus
+  `funlib (absolute speed)`, which keeps the reference colours (slow = cyan,
+  fast = red/magenta).
+- **Preview canvas**: floating toolbar with `Dark` / `Light` / `Checker` background,
+  the current zoom, `Fit` and zoom in/out; wheel to zoom, drag to pan,
+  double-click to fit.
+- **Auto preview**: changing axes, style, palette or the opacity slider redraws
+  after 140 ms; `F5` redraws immediately.
+- **Script queue**: one row per script group with the axes it contains — click a row
+  to preview it.
+- **Pick the axes**: L0…R2 pills with their axis colour, plus `All` / `L0 only`.
+- **Export card**: width input with `1080 / 1380 / 1920 / 2560` presets, opacity
+  slider with `0 % / 50 % / 100 %` presets.
 - **Copy image** (or `Ctrl+C`): puts the current preview on the clipboard as
   CF_DIB **and** PNG, so Paint, Word, browsers and chat apps all paste it.
 - **Merge .funscript** is its own button: it only writes
@@ -74,13 +92,12 @@ MHeatmap/
   `durationTime` keeps its `HH:MM:SS.mmm` form) without generating any PNG.
 - **Background opacity slider**: 0 % = fully transparent PNG, 100 % = solid,
   values in between work too; output names carry `_bg<value>` when it is not 100.
+  Below 40 % the stats get a dark capsule so they stay readable on light pages.
 - **funlib-compatible colours**: speed → colour uses funlib's OKLCH ramp, and the
-  heat band replays funlib's gradient — peaks only, segments merged to ≥ 1 s,
-  zero-speed anchors at both ends — so the band's timeline and hues match the
-  official preview.
-- **Interactive UI**: rounded buttons and pills with hover/press states, a card
-  layout, mint accent, a status dot that pulses while working, and toast messages
-  for copy / save / merge.
+  heat capsule replays funlib's gradient — peaks only, segments merged to ≥ 1 s,
+  zero-speed anchors at both ends.
+- **Interactive UI**: rounded buttons and pills with hover/press states, cards, a
+  status dot that pulses while working, and toast messages for copy / save / merge.
 - **English + 中文 UI**, English by default, first launch asks for the language.
 - **Single-file Windows build**: no installer, no Python.
 
@@ -120,7 +137,8 @@ Dropping a single file also picks up its sibling axes.
 - `<group>_Axes_bg<value>.png` — any other background opacity (0 = transparent).
 - `<group>_merged.funscript` — when the “Merge .funscript” button is pressed.
 
-Default width 1380 px, row height 104 px, so six axes give a 1380×628 image
+Default width 1380 px. A row is 132 px tall for *Gradient curve* / *Mirrored wave*
+and 104 px for *Classic hybrid*, so six axes give a 1380×796 or 1380×628 image
 (fewer selected axes → shorter image).
 
 ## Checks
@@ -129,12 +147,12 @@ Default width 1380 px, row height 104 px, so six axes give a 1380×628 image
 py -3 tools/run_checks.py
 ```
 
-Covers parsing/grouping, render geometry, background-alpha behaviour, axis
-filtering, the heat gradient stops, the merged funscript structure (both matched
-against the numbers @eroscripts/funlib produces), curve colours (holding segments
-must stay cyan, never black), clipboard formats (CF_DIB + PNG), the bilingual
-string table and the real Tk flow (preview → save → copy → merge → switch
-language).
+Covers parsing/grouping, render geometry for every style, background-alpha
+behaviour, the stats capsule, axis filtering, the heat gradient stops, the merged
+funscript structure (both matched against the numbers @eroscripts/funlib
+produces), palette switching, curve colours (holding segments must stay cyan,
+never black), clipboard formats (CF_DIB + PNG), the bilingual string table and the
+real Tk flow (preview → save → copy → merge → switch language).
 
 ## Changelog
 
