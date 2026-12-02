@@ -11,7 +11,7 @@ opacity and an optional multi-axis `.funscript` export.
 English + 中文 UI. **English by default**; the first launch asks which language
 you want, and you can switch anytime from the top bar.
 
-![English UI](shots/ui-v1.2.png)
+![English UI](shots/ui-studio.png)
 
 ## Install (Windows)
 
@@ -29,9 +29,13 @@ py -3 app.py
 
 ## Screenshots
 
-| First launch | 中文界面 | Axis pills + opacity |
-|---|---|---|
-| ![language](shots/first-run-language.png) | ![中文](shots/ui-chinese.png) | ![controls](shots/ui-v1.2.png) |
+| English UI | 中文界面 |
+|---|---|
+| ![English](shots/ui-studio.png) | ![中文](shots/ui-studio-zh.png) |
+
+First launch asks for the language:
+
+![language](shots/first-run-language.png)
 
 ## Layout
 
