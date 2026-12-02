@@ -68,12 +68,16 @@ MHeatmap/
 - **Copy image** (or `Ctrl+C`): puts the current preview on the clipboard as
   CF_DIB **and** PNG, so Paint, Word, browsers and chat apps all paste it.
 - **Merge .funscript** is its own button: it only writes
-  `xxx_merged.funscript` (funscript **1.1** — `actions` = stroke axis, `axes` =
-  the other channels with `id` + `actions`; every action is an `{at, pos}` object
-  and `metadata.duration` is in seconds) without generating any PNG.
+  `xxx_merged.funscript` (funscript **2.0** — `actions` = stroke axis, `channels` =
+  the other axes as `stroke` / `surge` / `sway` / `twist` / `roll` / `pitch`; every
+  action is an `{at, pos}` object, `metadata.duration` is in seconds and
+  `durationTime` keeps its `HH:MM:SS.mmm` form) without generating any PNG.
 - **Background opacity slider**: 0 % = fully transparent PNG, 100 % = solid,
   values in between work too; output names carry `_bg<value>` when it is not 100.
-- **One palette** — the OFS rainbow ramp.
+- **funlib-compatible colours**: speed → colour uses funlib's OKLCH ramp, and the
+  heat band replays funlib's gradient — peaks only, segments merged to ≥ 1 s,
+  zero-speed anchors at both ends — so the band's timeline and hues match the
+  official preview.
 - **Interactive UI**: rounded buttons and pills with hover/press states, a card
   layout, mint accent, a status dot that pulses while working, and toast messages
   for copy / save / merge.
@@ -126,28 +130,38 @@ py -3 tools/run_checks.py
 ```
 
 Covers parsing/grouping, render geometry, background-alpha behaviour, axis
-filtering, the merged funscript structure, curve colours (holding segments must
-stay cyan, never black), clipboard formats (CF_DIB + PNG), the bilingual string
-table and the real Tk flow (preview → save → copy → merge → switch language).
+filtering, the heat gradient stops, the merged funscript structure (both matched
+against the numbers @eroscripts/funlib produces), curve colours (holding segments
+must stay cyan, never black), clipboard formats (CF_DIB + PNG), the bilingual
+string table and the real Tk flow (preview → save → copy → merge → switch
+language).
 
 ## Changelog
 
-### 1.2.3 (latest)
+### 1.2.4 (latest)
 
-- Merged `.funscript` now uses the funscript 1.1 layout of the reference tool:
-  every action is an `{at, pos}` object, `metadata.duration` is in seconds, and the
-  default `inverted` / `range` fields are not written. Files merged with 1.2.2 or
-  older load as a script that never moves — regenerate them.
-- Checks now assert the merged structure: `{at, pos}` objects, monotonic
-  timestamps, positions 0–100, duration in seconds.
+Changes since 1.2.3:
 
-### 1.2.2
+- The heat band replays funlib's gradient: peaks only, segments merged to ≥ 1 s,
+  zero-speed anchors at both ends and sRGB interpolation between stops. It keeps
+  the same opacity and 21 % tail, so slow sections stay readable.
+- Speed-curve colours merge same-direction segments up to 500 ms, so one colour
+  covers a whole stroke instead of flickering.
+- The x axis and the Duration stat use `metadata.duration`, so a 15 s script reads
+  `0:15` and the row is no longer stretched to the last action point.
+- Merged `.funscript` is funscript 2.0: `channels` keyed `stroke` / `surge` /
+  `sway` / `twist` / `roll` / `pitch`, the original metadata preserved, `duration`
+  in seconds plus `durationTime`. @eroscripts/funlib reads it back with the right
+  axes and stats. vib / pump axes are kept too.
+- Folder input scans subfolders.
 
-- Speed curve uses the cyan speed ramp, so holding sections are cyan instead of
-  black lines.
-- Heat band drawn at a constant opacity with a linear palette lookup on a black
-  canvas, hard band edge, 2 px curve.
-- Preview re-fits once the layout settles.
+### 1.2.3
+
+- Merged `.funscript` writes `{at, pos}` action objects and a duration in seconds.
+  Files merged with 1.2.2 or older load as a script that never moves — regenerate
+  them.
+- Checks assert the merged structure: `{at, pos}` objects, monotonic timestamps,
+  positions 0–100, duration in seconds.
 
 ## Notes
 

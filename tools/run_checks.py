@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import ast
 import ctypes
 import json
 import os
@@ -30,22 +29,6 @@ def check(name: str, condition, detail: str = "") -> None:
     print(("  ok   " if condition else "  FAIL ") + name + (f"  [{detail}]" if detail else ""))
     if not condition:
         FAILS.append(name)
-
-
-def curve_calls_with_stops(path: Path) -> list[int]:
-    """AST 扫描：给 draw_curve 传 stops（第 9 个位置参数或关键字）的调用点都算回归。"""
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"))  # core.py 带 BOM
-    hits = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-        if name != "draw_curve":
-            continue
-        if len(node.args) > 8 or any(keyword.arg == "stops" for keyword in node.keywords):
-            hits.append(node.lineno)
-    return hits
 
 
 def curve_pixels(image) -> list[tuple[int, int, int]]:
@@ -98,7 +81,10 @@ def test_core():
     single = core.collect_inputs([next(SAMPLES.glob("*.funscript"))])
     check("拖单个文件带出同组", len(single) == 6, str(len(single)))
     check("同一文件不会重复", len(core.collect_inputs([SAMPLES, SAMPLES])) == len(files))
-    check("只剩一套配色", list(core.PALETTES) == ["ofs"], str(list(core.PALETTES)))
+    check("通道名与 funlib 一致",
+          [core.CHANNEL_NAMES[axis] for axis in ("L0", "L1", "L2", "R0", "R1", "R2")]
+          == ["stroke", "surge", "sway", "twist", "roll", "pitch"],
+          str(sorted(core.CHANNEL_NAMES.items())))
 
 
 def test_render(work: Path):
@@ -145,61 +131,69 @@ def test_render(work: Path):
           f"black={len(black)}/{len(colours)}")
     check("静止段曲线是青色系", len(cyan) * 2 > len(colours),
           f"cyan={len(cyan)}/{len(colours)}")
-    check("draw_curve 默认用速度色阶",
-          core.draw_curve.__defaults__[-1] is core.CURVE_PALETTE,
-          str(core.draw_curve.__defaults__[-1][:1]))
-    leaked = curve_calls_with_stops(ROOT / "mheatmap" / "core.py")
-    check("没有调用点给曲线传 stops", not leaked, str(leaked))
-    check("热力色板仍是 OFS 数据",
-          core.draw_band.__defaults__[0] is core.OFS_STOPS
-          and len(core.OFS_STOPS) == 30
-          and core.OFS_STOPS[0] == (0.0, (0, 0, 0))
-          and core.OFS_STOPS[-1] == (1.0, (87, 70, 0)),
-          str(len(core.OFS_STOPS)))
-    check("曲线色阶与热力色板是两套",
-          core.CURVE_PALETTE is not core.OFS_STOPS
-          and core.CURVE_PALETTE[0][1] == (0, 238, 255),
-          str(core.CURVE_PALETTE[0][1]))
+    check("速度色阶与 funlib 一致",
+          core.speed_to_rgb(0) == (0, 238, 255)
+          and core.speed_to_rgb(250) == (232, 189, 0)
+          and core.speed_to_rgb(591) == (168, 0, 198)
+          and core.speed_to_rgb(900) == (0, 87, 88),
+          f"{core.speed_to_rgb(0)} {core.speed_to_rgb(250)} {core.speed_to_rgb(591)}")
+
     # 横幅（BANNER_HEIGHT=44）盖住色带主体，所以在色带下沿取样；
-    # 前 5 秒是纯静止段，这些列的色带 alpha 必须是 0（0 强度不代表黑色块）
+    # 前 6 秒是纯静止段，这些列的色带 alpha 必须是 0（没有动作就不画色块）
     band_pixels = hold_image.load()
     held_alpha = [band_pixels[x, core.TOP_MARGIN + 48][3]
                   for x in range(core.AXIS_COLUMN + 2, 420)]
     check("静止段热力带不画黑块", all(alpha == 0 for alpha in held_alpha),
           str(sorted(set(held_alpha))))
 
-    # 色带精度：每列必须取「该时刻所在段」的速度，不能把并存的快段按最大值糊到整列
-    dense, at, pos, flip = [], 0, 50, 1
-    for index in range(100):
-        dense.append((at, pos))
-        pos = pos + (1 if index % 2 == 0 else 6) * flip
-        if pos > 95 or pos < 5:
-            flip = -flip
-            pos = max(0, min(100, pos))
-        at += 10
-    band_image = core.Image.new("RGBA", (100, core.BAND_HEIGHT), (0, 0, 0, 0))
-    core.draw_band(band_image, dense, 1000, 0, 0, 100,
-                   core.DEFAULT_MAX_SPEED, core.OFS_STOPS, 1.0)
-    bad = 0
-    for column in range(99):
-        moment = (column + 0.5) * 1000 / 100
-        seg = min(len(dense) - 2, int(moment // 10))
-        dt = dense[seg + 1][0] - dense[seg][0]
-        speed = abs(dense[seg + 1][1] - dense[seg][1]) * 1000.0 / dt if dt > 0 else 0
-        if speed <= 0:
-            continue
-        expected = core.color_at(core.clamp(speed / core.DEFAULT_MAX_SPEED, 0, 1), core.OFS_STOPS)
-        actual = band_image.getpixel((column, 10))
-        if max(abs(a - b) for a, b in zip(actual[:3], expected)) > 2:
-            bad += 1
-    check("色带按时间采样（不被相邻快段抬高）", bad == 0, f"{bad} bad columns")
-    fast_column = max(range(99), key=lambda c: abs(
-        dense[min(len(dense) - 2, int(((c + 0.5) * 10) // 10)) + 1][1]
-        - dense[min(len(dense) - 2, int(((c + 0.5) * 10) // 10))][1]))
+    # 热力带 = funlib 的 toSvgBackgroundGradient：只取折返点、长段按 ~1s 切开、
+    # 短段合并到 >=1s、首尾补 0 速锚点。golden 是 funlib 在同一份脚本上的输出。
+    gradient = [(0, 5), (400, 95), (1200, 10), (3400, 60), (4600, 0),
+                (5000, 100), (9000, 50), (11000, 5)]
+    stops = core.gradient_stops(gradient, 12000)
+    golden = [(0.0, 225.0), (200.0, 225.0), (800.0, 106.25), (2300.0, 22.7273),
+              (4000.0, 50.0), (4800.0, 250.0), (5600.0, 15.8333), (11000.0, 15.8333),
+              (11100.0, 0.0)]
+    check("热力渐变 stops 与 funlib 一致",
+          len(stops) == len(golden)
+          and all(abs(at - ref_at) < 0.01 and abs(speed - ref_speed) < 0.001
+                  for (at, speed), (ref_at, ref_speed) in zip(stops, golden)),
+          str([(round(at), round(speed, 2)) for at, speed in stops]))
+
+    band = core.Image.new("RGBA", (600, core.BAND_HEIGHT), (0, 0, 0, 0))
+    core.draw_band(band, gradient, 12000, 0, 0, 600)
+    check("色带列按 stops 线性插值", band.getpixel((20, 10))[:3] == (121, 224, 43),
+          str(band.getpixel((20, 10))))
+    check("色带主体不透明度 = BAND_ALPHA",
+          band.getpixel((300, 10))[3] == core.BAND_ALPHA, str(band.getpixel((300, 10))))
     check("色带尾部是硬边 21%",
-          band_image.getpixel((fast_column, 10))[3] == core.BAND_ALPHA
-          and band_image.getpixel((fast_column, 50))[3] == int(core.BAND_ALPHA * core.BAND_TAIL_ALPHA),
-          f"{band_image.getpixel((fast_column, 10))[3]}/{band_image.getpixel((fast_column, 50))[3]}")
+          band.getpixel((300, 50))[3] == int(core.BAND_ALPHA * core.BAND_TAIL_ALPHA),
+          str(band.getpixel((300, 50))[3]))
+    check("超出末端的列不画色带", band.getpixel((590, 10))[3] == 0,
+          str(band.getpixel((590, 10))))
+
+    # 曲线颜色按 funlib 的 500ms 同向合并
+    same_way = [(0, 50), (100, 60), (200, 70), (300, 80)]
+    merged_speeds = [speed for _start, _end, speed in core.speed_lines(same_way)]
+    check("同向短段合并成一个速度", len(merged_speeds) == 3
+          and len({round(speed, 6) for speed in merged_speeds}) == 1,
+          str([round(speed, 2) for speed in merged_speeds]))
+    long_run = [(0, 50), (200, 60), (400, 70), (900, 80)]
+    long_speeds = [speed for _start, _end, speed in core.speed_lines(long_run)]
+    check("超过 500ms 的同向段不合并", len({round(speed, 6) for speed in long_speeds}) > 1,
+          str([round(speed, 2) for speed in long_speeds]))
+
+    # 统计口径：Actions 是峰值数（funlib toStats），不是原始点数
+    sample_actions, _ = core.read_funscript(axes["L0"])
+    peaks, stat_max, stat_avg = core.funscript_stats(sample_actions)
+    check("统计口径按 funlib（Actions 是峰值数）",
+          stat_max > 0 and stat_avg > 0,
+          f"peaks={peaks} max={stat_max} avg={stat_avg}")
+    check("峰值数不超过原始点数", peaks <= len(sample_actions),
+          f"{peaks}/{len(sample_actions)}")
+    check("时长按秒四舍五入",
+          core.format_duration(44348) == "0:44" and core.format_duration(236000) == "3:56",
+          f"{core.format_duration(44348)} {core.format_duration(236000)}")
 
     single = core.render_group({"L0": axes["L0"]}, 1380)
     check("单轴只画一行", single.size == (1380, 108), str(single.size))
@@ -213,15 +207,12 @@ def test_merge(work: Path):
     axes = core.group_files(files)[0]["axes"]
 
     data = core.merge_axes(axes, enabled={"L0", "R0", "R1", "R2"}, title="demo")
-    check("version 1.1", data["version"] == "1.1", data["version"])
+    check("version 2.0", data["version"] == "2.0", data["version"])
     check("主轴用 L0 的 actions", len(data["actions"]) == len(core.read_funscript(axes["L0"])[0]))
-    check("附加轴 id 正确", [axis["id"] for axis in data["axes"]] == ["R0", "R1", "R2"],
-          str([axis["id"] for axis in data["axes"]]))
-    check("附加轴带 actions", all(axis["actions"] for axis in data["axes"]))
-    check("轴对象只有 id/actions", all(set(axis) == {"id", "actions"} for axis in data["axes"]),
-          str([sorted(axis) for axis in data["axes"]]))
+    check("附加轴走 channels 对象", list(data["channels"]) == ["twist", "roll", "pitch"],
+          str(list(data["channels"])))
+    check("附加轴带 actions", all(entry["actions"] for entry in data["channels"].values()))
 
-    # funscript 1.1：actions 必须是 {"at","pos"} 对象，duration 是秒
     def action_ok(items):
         return all(isinstance(item, dict) and set(item) == {"at", "pos"}
                    and isinstance(item["at"], int) and isinstance(item["pos"], int)
@@ -229,26 +220,37 @@ def test_merge(work: Path):
 
     check("主轴 actions 是 at/pos 对象", action_ok(data["actions"]), str(data["actions"][:1]))
     check("附加轴 actions 是 at/pos 对象",
-          all(action_ok(axis["actions"]) for axis in data["axes"]))
+          all(action_ok(entry["actions"]) for entry in data["channels"].values()))
     main_times = [item["at"] for item in data["actions"]]
     check("时间单调不回退", all(a <= b for a, b in zip(main_times, main_times[1:])))
     check("位置在 0-100", all(0 <= item["pos"] <= 100 for item in data["actions"]))
     check("metadata.duration 用秒", abs(data["metadata"]["duration"] - 880.0) < 1.0,
           str(data["metadata"]["duration"]))
-    check("metadata 不写生成器", "generator" not in data["metadata"], str(list(data["metadata"])))
+    check("metadata.durationTime 是 HH:MM:SS.mmm",
+          data["metadata"]["durationTime"] == "00:14:40.000", data["metadata"]["durationTime"])
 
     path = core.write_funscript(work / "demo_merged.funscript", data)
     loaded = json.loads(path.read_text(encoding="utf-8"))
-    check("落盘后可解析", loaded["axes"][0]["id"] == "R0" and loaded["actions"])
-    check("落盘后仍是 at/pos 对象", isinstance(loaded["actions"][0], dict)
-          and set(loaded["actions"][0]) == {"at", "pos"}, str(loaded["actions"][0]))
+    check("落盘后可解析", loaded["version"] == "2.0"
+          and bool(loaded["channels"]["twist"]["actions"]))
+    check("落盘后仍是 at/pos 对象", set(loaded["actions"][0]) == {"at", "pos"},
+          str(loaded["actions"][0]))
 
-    # 按 @eroscripts/funlib 的解析方式模拟：Object.assign(this, action) 后读 at/pos
-    check("符合 funlib 反序列化前提（对象字段）",
-          all("at" in item and "pos" in item for item in loaded["actions"]))
+    # vib / pump 没有 funlib 通道名，但合并时也不能被丢掉
+    vib_dir = work / "vib"
+    vib_dir.mkdir()
+    for name, pairs in (("vio.funscript", ((0, 10), (500, 90))),
+                        ("vio.vib.funscript", ((0, 5), (500, 95)))):
+        (vib_dir / name).write_text(json.dumps({
+            "version": "1.0", "metadata": {"title": "vio"},
+            "actions": [{"at": at, "pos": pos} for at, pos in pairs]}), encoding="utf-8")
+    vib_axes = core.group_files(core.collect_inputs([vib_dir]))[0]["axes"]
+    vib_merged = core.merge_axes(vib_axes, enabled=set(vib_axes))
+    check("vib 轴不会被合并丢掉", list(vib_merged.get("channels", {})) == ["vib"],
+          str(list(vib_merged.get("channels", {}))))
 
     only = core.merge_axes(axes, enabled={"R1"})
-    check("只选一个轴也能合并", only["axes"] == [] and only["version"] == "1.1")
+    check("只选一个轴时没有 channels 键", "channels" not in only and only["version"] == "2.0")
 
 
 def test_i18n():
@@ -327,8 +329,8 @@ def test_ui(work: Path):
           f"{len(merged)} funscript / {len(png_after)} png")
     if merged:
         data = json.loads(merged[0].read_text(encoding="utf-8"))
-        check("合并脚本含选中轴", [a["id"] for a in data["axes"]] == ["R1"],
-              str([a["id"] for a in data["axes"]]))
+        check("合并脚本含选中轴", data["version"] == "2.0"
+              and list(data["channels"]) == ["roll"], str(list(data.get("channels", {}))))
         check("合并脚本 actions 为对象",
               isinstance(data["actions"][0], dict) and set(data["actions"][0]) == {"at", "pos"},
               str(data["actions"][0]))

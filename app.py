@@ -1396,7 +1396,7 @@ def selftest(paths) -> int:
         print(f"  axis filter: {subset.width}x{subset.height}")
 
         merged = core.merge_axes(axes, enabled=set(axes))
-        print(f"  merged: version={merged['version']} axes={[axis['id'] for axis in merged['axes']]}")
+        print(f"  merged: version={merged['version']} channels={list(merged.get('channels', {}))}")
 
         if not (image.width == core.DEFAULT_WIDTH and alpha[0] == 255
                 and t_alpha[0] == 0 and half.getpixel((0, 0))[3] == 127

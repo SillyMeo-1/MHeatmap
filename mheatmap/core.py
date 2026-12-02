@@ -1,11 +1,11 @@
-﻿"""MHeatmap — core rendering.
+"""MHeatmap — core rendering.
 
 Reads .funscript files and draws the row-style heatmap: one row per axis,
 a filename banner, speed stats, a heat band and a speed curve.
 
-This module is self-contained (Pillow only). It does not import anything from
-the original heatmapgen projects; the palette / axis table are kept as data so
-the output looks the same.
+The numbers and the colours follow @eroscripts/funlib: peaks only for the stats,
+the same OKLCH speed ramp, a heat gradient built from merged >= 1 s segments, and
+funscript 2.0 (`channels`) for the merged export.
 """
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ STATS_WIDTH = 400
 MIN_WIDTH = 640
 MAX_WIDTH = 4096
 DEFAULT_WIDTH = 1380
-DEFAULT_MAX_SPEED = 2000.0
 BAND_ALPHA = 212          # 色带主体固定不透明度（参考图实测 202）
 BAND_TAIL_ALPHA = 0.21    # 色带底部 16 行的不透明度比例
 
@@ -51,73 +50,19 @@ AXES = (
 AXIS_TOKENS = {token: name for name, _colour, tokens in AXES for token in tokens}
 SEPARATORS = (".", "_", "-", " ")
 
-# ------------------------------------------------------------------ palettes
-# Each palette is a 0..1 ramp. "ofs" is the familiar OFS rainbow.
-OFS_STOPS = (
-    (0.000, (0, 0, 0)),
-    (0.025, (0, 128, 122)),
-    (0.050, (0, 255, 138)),
-    (0.075, (0, 247, 0)),
-    (0.100, (120, 224, 0)),
-    (0.125, (232, 189, 0)),
-    (0.150, (255, 140, 0)),
-    (0.175, (255, 64, 0)),
-    (0.200, (255, 0, 0)),
-    (0.225, (255, 0, 30)),
-    (0.250, (255, 0, 171)),
-    (0.275, (255, 0, 196)),
-    (0.300, (150, 0, 197)),
-    (0.325, (119, 0, 249)),
-    (0.350, (82, 0, 255)),
-    (0.375, (0, 0, 255)),
-    (0.400, (0, 3, 254)),
-    (0.425, (0, 90, 155)),
-    (0.450, (0, 87, 88)),
-    (0.500, (4, 87, 45)),
-    (0.550, (74, 76, 0)),
-    (0.600, (105, 60, 0)),
-    (0.650, (116, 46, 39)),
-    (0.700, (109, 46, 82)),
-    (0.750, (84, 55, 114)),
-    (0.800, (42, 69, 125)),
-    (0.850, (0, 82, 110)),
-    (0.900, (0, 88, 74)),
-    (0.950, (41, 84, 25)),
-    (1.000, (87, 70, 0)),
-)
-
-PALETTES = {
-    "ofs": ("OFS Rainbow", "OFS 彩虹", OFS_STOPS, 1.0),
+# ------------------------------------------------------------------ channels
+# Axis id -> funscript channel name (@eroscripts/funlib utils/converter.ts).
+CHANNEL_NAMES = {
+    "L0": "stroke",
+    "L1": "surge",
+    "L2": "sway",
+    "R0": "twist",
+    "R1": "roll",
+    "R2": "pitch",
+    "A1": "suck",
 }
-DEFAULT_PALETTE = "ofs"
-
-# Backwards compatibility: the old single-palette names.
-PALETTE = OFS_STOPS
-CURVE_PALETTE = (
-    (0.000, (0, 238, 255)),
-    (0.075, (0, 247, 0)),
-    (0.125, (232, 189, 0)),
-    (0.200, (255, 0, 0)),
-    (0.300, (150, 0, 197)),
-    (0.400, (0, 3, 254)),
-    (0.600, (105, 60, 0)),
-    (1.000, (0, 88, 74)),
-)
-
-
-def palette_stops(name: str):
-    return PALETTES.get(name, PALETTES[DEFAULT_PALETTE])[2]
-
-
-def palette_gamma(name: str) -> float:
-    """Gamma applied before the colour lookup, so every ramp uses its full range
-    even when most speed values are low."""
-    return PALETTES.get(name, PALETTES[DEFAULT_PALETTE])[3]
-
-
-def palette_label(name: str, lang: str = "en") -> str:
-    entry = PALETTES.get(name, PALETTES[DEFAULT_PALETTE])
-    return entry[1] if lang == "zh" else entry[0]
+# funlib writes the channels in this order.
+CHANNEL_ORDER = ("stroke", "surge", "sway", "twist", "roll", "pitch", "suck")
 
 
 BUNDLED_FONT = "assets/NotoSansCJKsc-Regular.otf"
@@ -166,33 +111,22 @@ def lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 
 
-def smoothstep(t: float) -> float:
-    t = clamp(t, 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def color_at(value: float, stops) -> tuple[int, int, int]:
-    value = clamp(value, 0.0, 1.0)
-    for index in range(1, len(stops)):
-        prev_pos, prev_color = stops[index - 1]
-        next_pos, next_color = stops[index]
-        if value <= next_pos:
-            span = next_pos - prev_pos
-            t = 0.0 if span <= 0 else (value - prev_pos) / span
-            t = smoothstep(t)
-            return tuple(int(round(lerp(prev_color[i], next_color[i], t))) for i in range(3))
-    return stops[-1][1]
-
-
 def format_duration(duration_ms: float) -> str:
-    total = int(math.ceil(duration_ms / 1000.0))
-    return f"{total // 60}:{total % 60:02d}"
+    """Seconds rounded like funlib's secondsToDuration (Math.round)."""
+    total = int(math.floor(duration_ms / 1000.0 + 0.5))
+    if total < 3600:
+        return f"{total // 60}:{total % 60:02d}"
+    return f"{total // 3600}:{(total // 60) % 60:02d}:{total % 60:02d}"
 
 
 # ------------------------------------------------------------------ funscript io
-def read_funscript(path) -> tuple[list[tuple[float, float]], float]:
+def read_funscript_json(path) -> dict:
     with Path(path).open("r", encoding="utf-8-sig") as handle:
-        data = json.load(handle)
+        return json.load(handle)
+
+
+def parse_actions(data: dict):
+    """Actions as sorted (at_ms, pos) floats, clamped like funlib's normalize()."""
     actions = []
     for item in data.get("actions") or []:
         if not isinstance(item, dict):
@@ -202,8 +136,59 @@ def read_funscript(path) -> tuple[list[tuple[float, float]], float]:
             continue
         actions.append((float(max(0, round(at))), float(max(0, min(100, round(pos))))))
     actions.sort(key=lambda action: action[0])
-    duration = actions[-1][0] if actions else 0.0
-    return actions, duration
+    return actions
+
+
+def metadata_duration_seconds(metadata, actions_duration: float) -> float | None:
+    """metadata.duration in seconds; None when the file does not state one.
+
+    Scripts written in milliseconds are detected the way funlib does it: a value
+    more than three times the last action time is milliseconds, not seconds.
+    """
+    raw = (metadata or {}).get("duration")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        return None
+    value = float(raw)
+    if actions_duration > 0 and value > actions_duration * 3:
+        value /= 1000.0
+    return value
+
+
+def actions_duration_seconds(actions) -> float:
+    return actions[-1][0] / 1000.0 if actions else 0.0
+
+
+def actual_duration_ms(actions, metadata) -> float:
+    """Timeline length: the metadata duration when it covers the actions."""
+    actions_s = actions_duration_seconds(actions)
+    stated = metadata_duration_seconds(metadata, actions_s)
+    if stated is None:
+        return actions_s * 1000.0
+    return max(stated, actions_s) * 1000.0
+
+
+def script_duration_seconds(actions, metadata) -> float:
+    """What funlib writes as metadata.duration: the stated duration, else the last action."""
+    actions_s = actions_duration_seconds(actions)
+    stated = metadata_duration_seconds(metadata, actions_s)
+    return stated if stated is not None else actions_s
+
+
+def format_timespan(duration_ms: float) -> str:
+    """HH:MM:SS.mmm, the format funlib writes as metadata.durationTime."""
+    total = int(round(duration_ms))
+    sign = "-" if total < 0 else ""
+    total = abs(total)
+    hours, rest = divmod(total, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds, millis = divmod(rest, 1000)
+    return f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def read_funscript(path) -> tuple[list[tuple[float, float]], float]:
+    data = read_funscript_json(path)
+    actions = parse_actions(data)
+    return actions, actual_duration_ms(actions, data.get("metadata") or {})
 
 
 def split_axis(path) -> tuple[str, str]:
@@ -270,7 +255,7 @@ def collect_inputs(paths) -> list[Path]:
                     if split_axis(sibling)[1].casefold() == group.casefold():
                         found.append(sibling)
             elif path.is_dir():
-                found.extend(sorted(path.glob("*.funscript")))
+                found.extend(sorted(path.rglob("*.funscript")))
         except OSError:
             continue
 
@@ -285,22 +270,126 @@ def collect_inputs(paths) -> list[Path]:
     return unique
 
 
-def speed_segments(actions) -> list[float]:
-    speeds = []
-    for (a0, p0), (a1, p1) in zip(actions, actions[1:]):
-        delta = a1 - a0
-        if delta > 0:
-            speeds.append(abs(p1 - p0) * 1000.0 / delta)
+# --------------------------------------------------- funscript speed model
+# Mirrors @eroscripts/funlib (src/utils/{misc,manipulations,converter}.ts):
+# peaks are the displayed action count, MaxSpeed is the speed needed to reach the
+# next peak, AvgSpeed is the time-weighted speed between peaks, and colours come
+# from an OKLCH hue wheel driven by the absolute speed.
+def _sign(value: float) -> int:
+    return (value > 0) - (value < 0)
+
+
+def speed_between(a, b) -> float:
+    if not a or not b or a[0] == b[0]:
+        return 0.0
+    return (b[1] - a[1]) / (b[0] - a[0]) * 1000.0
+
+
+def is_peak(actions, index: int) -> int:
+    action = actions[index]
+    previous = actions[index - 1] if index > 0 else None
+    following = actions[index + 1] if index + 1 < len(actions) else None
+    if previous is None:
+        return 1
+    if following is None:
+        return -1
+    speed_to = speed_between(previous, action)
+    speed_from = speed_between(action, following)
+    if _sign(speed_to) == _sign(speed_from):
+        return 0
+    if speed_to > speed_from:
+        return 1
+    if speed_to < speed_from:
+        return -1
+    return 0
+
+
+def zigzag_actions(actions):
+    return [item for index, item in enumerate(actions) if is_peak(actions, index) != 0]
+
+
+def actions_average_speed(actions) -> float:
+    zigzag = zigzag_actions(actions)
+    fast = [item for index, item in enumerate(zigzag)
+            if index > 0 and abs(speed_between(zigzag[index - 1], item)) > 30]
+    numerator = 0.0
+    denominator = 0.0
+    for index, item in enumerate(fast):
+        previous = fast[index - 1] if index > 0 else None
+        following = fast[index + 1] if index + 1 < len(fast) else None
+        speed_to = abs(speed_between(previous, item)) if previous else 0.0
+        dat_next = (following[0] - item[0]) if following else 0.0
+        numerator += speed_to * dat_next
+        denominator += dat_next
+    return numerator / (denominator or 1.0)
+
+
+def actions_required_max_speed(actions) -> float:
+    if len(actions) < 2:
+        return 0.0
+    required = []
+    next_peak_index = 0
+    for index, action in enumerate(actions):
+        if next_peak_index == index:
+            found = -1
+            for idx in range(index + 1, len(actions)):
+                if is_peak(actions, idx) != 0:
+                    found = idx
+                    break
+            if found == -1:
+                break
+            next_peak_index = found
+        next_peak = actions[next_peak_index]
+        required.append((abs(speed_between(action, next_peak)), next_peak[0] - action[0]))
+    required.sort(key=lambda item: item[0], reverse=True)
+    for speed, duration in required:
+        if duration >= 50:
+            return speed
+    return 0.0
+
+
+def funscript_stats(actions) -> tuple[int, int, int]:
+    """(actions shown as peaks, MaxSpeed, AvgSpeed) — same numbers funlib reports."""
+    peaks = sum(1 for index in range(len(actions)) if is_peak(actions, index) != 0)
+    return (peaks,
+            int(round(actions_required_max_speed(actions))),
+            int(round(actions_average_speed(actions))))
+
+
+def _unlerp(left: float, right: float, value: float) -> float:
+    return 0.5 if left == right else (value - left) / (right - left)
+
+
+def _clamplerp(value, in_min, in_max, out_min, out_max) -> float:
+    t = min(1.0, max(0.0, _unlerp(in_min, in_max, value)))
+    return out_min + (out_max - out_min) * t
+
+
+def speed_to_rgb(speed: float) -> tuple[int, int, int]:
+    """Absolute speed -> colour (funlib's OKLCH ramp), so rows are comparable."""
+    speed = abs(float(speed))
+    lightness = _clamplerp(speed, 500.0, 600.0, 0.8, 0.4)
+    chroma = _clamplerp(speed, 800.0, 900.0, 0.4, 0.1)
+    angle = math.radians((210.0 - speed / 2.4) % 360.0)
+    a = chroma * math.cos(angle)
+    b = chroma * math.sin(angle)
+    l_ = (lightness + 0.3963377773761749 * a + 0.2158037573099136 * b) ** 3
+    m_ = (lightness - 0.1055613458156586 * a - 0.0638541728258133 * b) ** 3
+    s_ = (lightness - 0.0894841775298119 * a - 1.2914855480194092 * b) ** 3
+
+    def channel(value: float) -> int:
+        if abs(value) > 0.0031308:
+            encoded = math.copysign(1.0, value) * (1.055 * abs(value) ** (1 / 2.4) - 0.055)
         else:
-            speeds.append(0.0)
-    return speeds
+            encoded = 12.92 * value
+        # JS Math.round() half-up; Python round() is half-to-even
+        return max(0, min(255, int(math.floor(255 * encoded + 0.5))))
 
-
-def speed_stats(actions) -> tuple[int, int]:
-    speeds = [speed for speed in speed_segments(actions) if speed > 0]
-    if not speeds:
-        return 0, 0
-    return int(round(max(speeds))), int(round(sum(speeds) / len(speeds)))
+    return (
+        channel(4.076741636075958 * l_ - 3.307711539258063 * m_ + 0.2309699031821043 * s_),
+        channel(-1.2684379732850315 * l_ + 2.609757349287688 * m_ - 0.341319376002657 * s_),
+        channel(-0.0041960761386756 * l_ - 0.7034186179359362 * m_ + 1.7076146940746117 * s_),
+    )
 
 
 # ------------------------------------------------------------------ drawing
@@ -324,10 +413,10 @@ def draw_glow_text(image: Image.Image, xy, text, font, fill=(16, 16, 16),
 
 
 def draw_stats(image, x, y, w, actions, duration_ms) -> None:
-    max_speed, avg_speed = speed_stats(actions)
+    peaks, max_speed, avg_speed = funscript_stats(actions)
     cells = (
         ("Duration", format_duration(duration_ms)),
-        ("Actions", str(len(actions))),
+        ("Actions", str(peaks)),
         ("MaxSpeed", str(max_speed)),
         ("AvgSpeed", str(avg_speed)),
     )
@@ -340,33 +429,108 @@ def draw_stats(image, x, y, w, actions, duration_ms) -> None:
                        blur=1.4, glow_alpha=230, stroke_width=2)
 
 
-def draw_band(image, actions, duration_ms, x, y, width, max_speed, stops=OFS_STOPS,
-              gamma: float = 1.0) -> None:
-    """Heat band: one column per pixel, alpha fades out towards the bottom."""
+def gradient_stops(actions, duration_ms: float) -> list[tuple[float, float]]:
+    """funlib's heat gradient as (at_ms, speed) stops.
+
+    Only peaks are used; long segments are cut into ~1 s pieces; neighbours are
+    merged until they span a second; both ends get a zero-speed anchor so the band
+    fades in and out instead of starting abruptly.
+    """
+    if len(actions) < 2 or duration_ms <= 0:
+        return []
+    lines: list[list] = []
+    zigzag = zigzag_actions(actions)
+    for (at0, pos0), (at1, pos1) in zip(zigzag, zigzag[1:]):
+        if at1 <= at0:
+            continue
+        speed = abs(speed_between((at0, pos0), (at1, pos1)))
+        length = at1 - at0
+        if length < 2000:
+            lines.append([[at0, pos0], [at1, pos1], speed])
+            continue
+        pieces = max(1, int((length - 500) // 1000))
+        for index in range(pieces):
+            left = index / pieces
+            right = (index + 1) / pieces
+            lines.append([
+                [lerp(at0, at1, left), lerp(pos0, pos1, left)],
+                [lerp(at0, at1, right), lerp(pos0, pos1, right)],
+                speed,
+            ])
+
+    index = 0
+    while index < len(lines) - 1:
+        left, right = lines[index], lines[index + 1]
+        if right[1][0] - left[0][0] < 1000:
+            span_left = left[1][0] - left[0][0]
+            span_right = right[1][0] - right[0][0]
+            total = span_left + span_right
+            speed = (left[2] * span_left + right[2] * span_right) / total if total else 0.0
+            lines[index:index + 2] = [[left[0], right[1], speed]]
+        else:
+            index += 1
+    if not lines:
+        return []
+
+    stops: list[tuple[float, float]] = []
+    for position, (start, end, speed) in enumerate(lines):
+        before = lines[position - 1][2] if position else None
+        after = lines[position + 1][2] if position + 1 < len(lines) else None
+        if before is not None and after is not None and before == speed == after:
+            continue
+        stops.append(((start[0] + end[0]) / 2.0, speed))
+
+    first_at, first_speed = lines[0][0][0], lines[0][2]
+    last_at, last_speed = lines[-1][1][0], lines[-1][2]
+    head: list[tuple[float, float]] = [(first_at, first_speed)]
+    if first_at > 100:
+        head.insert(0, (first_at - 100.0, 0.0))
+    tail: list[tuple[float, float]] = [(last_at, last_speed)]
+    if last_at < duration_ms - 100:
+        tail.append((last_at + 100.0, 0.0))
+    stops = head + stops + tail
+
+    merged: list[tuple[float, float]] = []
+    for position, stop in enumerate(stops):
+        before = stops[position - 1][1] if position else None
+        after = stops[position + 1][1] if position + 1 < len(stops) else None
+        if before is not None and after is not None and before == stop[1] == after:
+            continue
+        merged.append(stop)
+    return merged
+
+
+def draw_band(image, actions, duration_ms, x, y, width) -> None:
+    """Heat band: funlib's speed gradient, one column per pixel, 21 % tail."""
     if len(actions) < 2 or duration_ms <= 0 or width <= 0:
         return
-    # 每一列取「该时刻所在那一段」的速度；不要把跨列的短促段按最大速度糊到整列上
-    times = [item[0] for item in actions]
-    speeds = [0.0] * width
-    last = len(actions) - 2
-    for column in range(width):
-        moment = (column + 0.5) * duration_ms / width
-        index = bisect.bisect_right(times, moment) - 1
-        index = 0 if index < 0 else min(index, last)
-        a0, p0 = actions[index]
-        a1, p1 = actions[index + 1]
-        delta = a1 - a0
-        if delta > 0:
-            speeds[column] = abs(p1 - p0) * 1000.0 / delta
+    stops = gradient_stops(actions, duration_ms)
+    if not stops:
+        return
+    offsets = [clamp(at / duration_ms, 0.0, 1.0) for at, _speed in stops]
+    colours = [speed_to_rgb(speed) for _at, speed in stops]
+    opacities = [1.0 if speed >= 100 else max(0.0, speed) / 100.0 for _at, speed in stops]
 
     columns = []
-    for speed in speeds:
-        intensity = clamp(speed / max_speed, 0.0, 1.0) if speed else 0.0
-        if not speed:
-            columns.append((0, 0, 0, 0))
-            continue
-        color = color_at(clamp(intensity ** gamma, 0.0, 1.0), stops)
-        columns.append((color[0], color[1], color[2], BAND_ALPHA))
+    for column in range(width):
+        moment = (column + 0.5) / width
+        if moment <= offsets[0]:
+            red, green, blue = colours[0]
+            opacity = opacities[0]
+        elif moment >= offsets[-1]:
+            red, green, blue = colours[-1]
+            opacity = opacities[-1]
+        else:
+            index = bisect.bisect_right(offsets, moment)
+            left = index - 1
+            span = offsets[index] - offsets[left]
+            t = 1.0 if span <= 0 else (moment - offsets[left]) / span
+            left_rgb, right_rgb = colours[left], colours[index]
+            red = int(round(lerp(left_rgb[0], right_rgb[0], t)))
+            green = int(round(lerp(left_rgb[1], right_rgb[1], t)))
+            blue = int(round(lerp(left_rgb[2], right_rgb[2], t)))
+            opacity = lerp(opacities[left], opacities[index], t)
+        columns.append((red, green, blue, BAND_ALPHA if opacity > 0 else 0))
 
     data = []
     for row in range(BAND_HEIGHT):
@@ -378,8 +542,34 @@ def draw_band(image, actions, duration_ms, x, y, width, max_speed, stops=OFS_STO
     image.alpha_composite(band, (x, y))
 
 
-def draw_curve(image, actions, duration_ms, x, y, width, height, max_speed,
-               stops=CURVE_PALETTE) -> None:
+def speed_lines(actions, merge_limit: int = 500):
+    """funlib's actionsToLines + mergeLinesSpeed: (start, end, speed) runs.
+
+    Segments that keep the same direction share one averaged speed while they fit
+    in ``merge_limit`` ms, so a whole stroke gets a single colour.
+    """
+    lines = []
+    for (at0, pos0), (at1, pos1) in zip(actions, actions[1:]):
+        if at1 <= at0:
+            continue
+        signed = speed_between((at0, pos0), (at1, pos1))
+        lines.append([[at0, pos0], [at1, pos1], abs(signed), _sign(signed), at1 - at0])
+    index = 0
+    while index < len(lines) - 1:
+        last = index
+        while last < len(lines) - 1 and lines[index][3] == lines[last + 1][3]:
+            last += 1
+        run = lines[index:last + 1]
+        span = sum(item[4] for item in run)
+        if index != last and span <= merge_limit:
+            average = sum(item[2] * item[4] for item in run) / span if span else 0.0
+            for item in run:
+                item[2] = average
+        index = last + 1
+    return [(item[0], item[1], item[2]) for item in lines]
+
+
+def draw_curve(image, actions, duration_ms, x, y, width, height) -> None:
     if len(actions) < 2 or duration_ms <= 0:
         return
     scale = 3
@@ -392,20 +582,15 @@ def draw_curve(image, actions, duration_ms, x, y, width, height, max_speed,
         py = (1.0 - clamp(pos / 100.0, 0.0, 1.0)) * height * scale
         return (round(px), round(py))
 
-    for (a0, p0), (a1, p1) in zip(actions, actions[1:]):
-        delta = a1 - a0
-        if delta <= 0:
-            continue
-        speed = abs(p1 - p0) * 1000.0 / delta
-        rgb = color_at(clamp(speed / max_speed, 0.0, 1.0), stops)
-        draw.line((point((a0, p0)), point((a1, p1))), fill=(*rgb, 215), width=scale * 2)
+    for start, end, speed in speed_lines(actions):
+        rgb = speed_to_rgb(speed)
+        draw.line((point(start), point(end)), fill=(*rgb, 215), width=scale * 2)
     overlay = overlay.resize((width, height), Image.LANCZOS)
     image.alpha_composite(overlay, (x, y))
 
 
 def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: int = 100,
-                 palette: str = DEFAULT_PALETTE, enabled=None,
-                 max_speed: float = DEFAULT_MAX_SPEED) -> Image.Image:
+                 enabled=None) -> Image.Image:
     """Draw one image for a group of axis scripts.
 
     bg_opacity: 0 = fully transparent background, 100 = opaque.
@@ -433,8 +618,6 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
         loaded[axis_name] = (actions, duration_ms)
         duration = max(duration, duration_ms)
     duration = duration or 1.0
-    stops = palette_stops(palette)
-    gamma = palette_gamma(palette)
 
     for index, (axis_name, axis_colour, _tokens) in enumerate(rows):
         y = TOP_MARGIN + index * ROW_HEIGHT
@@ -456,7 +639,7 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
         )
         image.alpha_composite(banner, (plot_x, y))
 
-        draw_band(image, actions, use_duration, plot_x, y, plot_w, max_speed, stops, gamma)
+        draw_band(image, actions, use_duration, plot_x, y, plot_w)
 
         label = row_label(axes[axis_name])
         max_text = plot_w - stats_w - 24
@@ -475,7 +658,7 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
 
         draw_stats(image, plot_x + plot_w - stats_w - 4, y + 2, stats_w, actions, use_duration)
         draw_curve(image, actions, use_duration, plot_x, y + BAND_HEIGHT + 4, plot_w,
-                   ROW_HEIGHT - BAND_HEIGHT - 8, max_speed)
+                   ROW_HEIGHT - BAND_HEIGHT - 8)
         draw.line((plot_x, y + ROW_HEIGHT - 1, plot_x + plot_w, y + ROW_HEIGHT - 1),
                   fill=(0, 150, 170, 255), width=1)
 
@@ -483,13 +666,19 @@ def render_group(axes: dict[str, Path], width: int = DEFAULT_WIDTH, bg_opacity: 
 
 
 # ------------------------------------------------------------------ merging
-def merge_axes(axes: dict[str, Path], enabled=None, title: str = "") -> dict:
-    """Build a single-file multi-axis funscript (funscript 1.1 style).
+def _channel_metadata(metadata) -> dict | None:
+    """funlib keeps an axis metadata whenever it says more than duration/durationTime."""
+    own = {key: value for key, value in (metadata or {}).items()
+           if key not in ("duration", "durationTime")}
+    return dict(own) if own else None
 
-    The main ``actions`` array is the stroke axis (L0 when selected, otherwise the
-    first selected axis); the other axes go into ``axes`` as {id, actions}.
-    Actions are ``{"at": ms, "pos": 0-100}`` objects and ``metadata.duration`` is in
-    seconds, as in the funscript 1.1 layout used by @eroscripts/funlib.
+
+def merge_axes(axes: dict[str, Path], enabled=None, title: str = "") -> dict:
+    """Build a funscript 2.0 script with a ``channels`` object, like funlib merge.
+
+    ``actions`` stays the stroke axis; every other axis becomes
+    ``channels.<stroke|surge|sway|twist|roll|pitch>`` with its own actions. The main
+    metadata is preserved and gets ``duration`` (seconds) plus ``durationTime``.
     """
     wanted = set(enabled) if enabled is not None else None
     order = [axis[0] for axis in AXES
@@ -498,26 +687,57 @@ def merge_axes(axes: dict[str, Path], enabled=None, title: str = "") -> dict:
         raise ValueError("no axis scripts selected")
 
     main_axis = "L0" if "L0" in order else order[0]
-    main_actions, duration = read_funscript(axes[main_axis])
-    others = []
-    for axis_name in order:
-        if axis_name == main_axis:
-            continue
-        actions, axis_duration = read_funscript(axes[axis_name])
-        others.append({"id": axis_name,
-                      "actions": [{"at": int(at), "pos": int(pos)} for at, pos in actions]})
-        duration = max(duration, axis_duration)
+    main_json = read_funscript_json(axes[main_axis])
+    main_meta = main_json.get("metadata") or {}
+    main_actions = parse_actions(main_json)
 
-    data = {
-        # 与 @eroscripts/funlib 的 1.1 输出一致：默认值 inverted/range 不写
-        "version": "1.1",
+    loaded: dict[str, tuple] = {}
+    for axis_name in order:
+        data = read_funscript_json(axes[axis_name])
+        loaded[axis_name] = (parse_actions(data), data.get("metadata") or {})
+
+    last_at = max((actions[-1][0] for actions, _meta in loaded.values() if actions), default=0.0)
+    stated = metadata_duration_seconds(main_meta, last_at / 1000.0)
+    duration_s = stated if stated is not None else last_at / 1000.0
+
+    metadata = dict(main_meta)
+    metadata["duration"] = round(duration_s, 3)
+    metadata["durationTime"] = format_timespan(duration_s * 1000.0)
+    if not metadata.get("title"):
+        metadata["title"] = title or Path(axes[main_axis]).stem
+
+    # funlib's channel order first, then any extra axis (vib / pump) in AXES order
+    others = sorted(
+        (name for name in order if name != main_axis),
+        key=lambda name: CHANNEL_ORDER.index(CHANNEL_NAMES[name])
+        if name in CHANNEL_NAMES else len(CHANNEL_ORDER),
+    )
+    channels: dict[str, dict] = {}
+    for axis_name in others:
+        channel_name = CHANNEL_NAMES.get(axis_name, axis_name)
+        actions, axis_meta = loaded[axis_name]
+        entry: dict = {}
+        own_meta = _channel_metadata(axis_meta)
+        if own_meta is not None:
+            channel_s = script_duration_seconds(actions, axis_meta)
+            own_meta["duration"] = round(channel_s, 3)
+            own_meta["durationTime"] = format_timespan(channel_s * 1000.0)
+            entry["metadata"] = own_meta
+        entry["actions"] = [{"at": int(at), "pos": int(pos)} for at, pos in actions]
+        channels[channel_name] = entry
+
+    data: dict = {
+        "metadata": metadata,
         "actions": [{"at": int(at), "pos": int(pos)} for at, pos in main_actions],
-        "axes": others,
-        "metadata": {
-            "title": title or Path(axes[main_axis]).stem,
-            "duration": round(duration / 1000.0, 3),
-        },
     }
+    if channels:
+        data["channels"] = channels
+    if main_json.get("inverted"):
+        data["inverted"] = True
+    range_value = main_json.get("range")
+    if isinstance(range_value, (int, float)) and not isinstance(range_value, bool) and range_value != 100:
+        data["range"] = range_value
+    data["version"] = "2.0"
     return data
 
 

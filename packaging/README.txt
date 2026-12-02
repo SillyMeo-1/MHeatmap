@@ -15,8 +15,8 @@ HOW TO USE
    - Copy image        — put the preview on the clipboard (Ctrl+C), paste it
                          into Paint, Word, a browser or a chat window.
    - Merge .funscript  — only export one multi-axis funscript per group
-                         (funscript 1.1: actions = stroke axis, axes = the other
-                         channels). No PNG is generated for this.
+                         (funscript 2.0: actions = stroke axis, channels = the
+                         other axes). No PNG is generated for this.
 5. Output goes to <script folder>\heatmaps by default; "Change" picks another
    folder, "Auto" goes back to the default.
 6. Language: English / 中文 buttons in the top bar. First launch asks once and
@@ -45,8 +45,8 @@ MHeatmap 使用说明
    - 生成并保存    — 写出 PNG。
    - 复制图片      — 把预览放进剪贴板（Ctrl+C），可直接粘到画图、Word、
                      浏览器或聊天窗口。
-   - 合并脚本      — 只导出单文件多轴 funscript（1.1 格式：actions 是行程轴，
-                     axes 是其余通道），不会生成图片。
+   - 合并脚本      — 只导出单文件多轴 funscript（2.0 格式：actions 是行程轴，
+                     channels 是其余轴），不会生成图片。
 5. 默认输出到 <脚本目录>\heatmaps；「更改」可以换目录，「自动」恢复默认。
 6. 语言：右上角 English / 中文 随时切换；第一次打开会问一次并记住选择
    （存于 %APPDATA%\MHeatmap\settings.json）。
