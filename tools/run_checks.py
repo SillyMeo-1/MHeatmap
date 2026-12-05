@@ -42,8 +42,12 @@ def curve_pixels(image, style: str = "classic_hybrid") -> list[tuple[int, int, i
             if pixels[x, y][3] > 40]
 
 
+def settings_path() -> Path:
+    return Path(os.environ.get("APPDATA") or Path.home()) / "MHeatmap" / "settings.json"
+
+
 def write_settings(**values) -> None:
-    path = Path(os.environ.get("APPDATA") or Path.home()) / "MHeatmap" / "settings.json"
+    path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
 
@@ -97,6 +101,9 @@ def test_render(work: Path):
     tall = core.TOP_MARGIN + core.row_height(style) * 6
     classic = core.TOP_MARGIN + core.row_height("classic_hybrid") * 6
 
+    check("默认宽度 1920", core.DEFAULT_WIDTH == 1920
+          and core.render_group(axes, bg_opacity=100).width == 1920,
+          str(core.DEFAULT_WIDTH))
     image = core.render_group(axes, 1380, bg_opacity=100)
     check("默认尺寸按风格行高", image.size == (1380, tall), str(image.size))
     check("不透明版 alpha 全 255", image.getchannel("A").getextrema() == (255, 255),
@@ -398,12 +405,22 @@ def test_first_run():
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="mheatmap-test-"))
     print(f"临时目录：{work}")
-    test_core()
-    test_render(work)
-    test_merge(work)
-    test_i18n()
-    test_ui(work)
-    test_first_run()
+    # 界面用例会改写真实的 settings.json，跑完必须还原
+    saved = settings_path()
+    backup = saved.read_bytes() if saved.exists() else None
+    try:
+        test_core()
+        test_render(work)
+        test_merge(work)
+        test_i18n()
+        test_ui(work)
+        test_first_run()
+    finally:
+        if backup is not None:
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_bytes(backup)
+        elif saved.exists():
+            saved.unlink()
     shutil.rmtree(work, ignore_errors=True)
     print("\n结果：" + ("全部通过" if not FAILS else f"{len(FAILS)} 项失败 → {FAILS}"))
     return 0 if not FAILS else 1

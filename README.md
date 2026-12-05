@@ -141,8 +141,8 @@ Dropping a single file also picks up its sibling axes.
 - `<group>_Axes_bg<value>.png` — any other background opacity (0 = transparent).
 - `<group>_merged.funscript` — when the “Merge .funscript” button is pressed.
 
-Default width 1380 px. A row is 132 px tall for *Gradient curve* / *Mirrored wave*
-and 104 px for *Classic hybrid*, so six axes give a 1380×796 or 1380×628 image
+Default width 1920 px. A row is 132 px tall for *Gradient curve* / *Mirrored wave*
+and 104 px for *Classic hybrid*, so six axes give a 1920×796 or 1920×628 image
 (fewer selected axes → shorter image).
 
 ## Checks

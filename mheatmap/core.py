@@ -34,7 +34,7 @@ RIGHT_PAD = 5
 STATS_WIDTH = 400
 MIN_WIDTH = 640
 MAX_WIDTH = 4096
-DEFAULT_WIDTH = 1380
+DEFAULT_WIDTH = 1920
 BAND_ALPHA = 212          # 细色带与曲线的实色不透明度
 
 # ------------------------------------------------------------------ axes
