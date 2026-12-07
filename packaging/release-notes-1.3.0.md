@@ -33,6 +33,12 @@ Visual styles
 Palettes: `Classic`, `Sunset`, `Cyber Neon` ramps, plus `funlib (absolute speed)`,
 which keeps the reference colours of 1.2.4 (slow = cyan, fast = red/magenta).
 
+![Gradient curve](https://raw.githubusercontent.com/SillyMeo-1/MHeatmap/main/shots/style-gradient-curve.png)
+
+![Mirrored wave](https://raw.githubusercontent.com/SillyMeo-1/MHeatmap/main/shots/style-mirrored-wave.png)
+
+![Classic hybrid](https://raw.githubusercontent.com/SillyMeo-1/MHeatmap/main/shots/style-classic-hybrid.png)
+
 Size
 ----
 

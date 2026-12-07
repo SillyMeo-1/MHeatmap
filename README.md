@@ -37,6 +37,22 @@ First launch asks for the language:
 
 ![language](shots/first-run-language.png)
 
+## Visual styles
+
+**Gradient curve** (default) — the smoothed speed becomes a mountain silhouette,
+coloured by speed, with a soft fill and a bright rim.
+
+![Gradient curve](shots/style-gradient-curve.png)
+
+**Mirrored wave** — an audio-style wave mirrored around the row centre.
+
+![Mirrored wave](shots/style-mirrored-wave.png)
+
+**Classic hybrid** — the heat capsule on top plus the position curve, with the
+fastest segment marked by a dot.
+
+![Classic hybrid](shots/style-classic-hybrid.png)
+
 ## Layout
 
 ```
