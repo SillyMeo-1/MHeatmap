@@ -160,9 +160,25 @@ real Tk flow (preview → save → copy → merge → switch language).
 
 ## Changelog
 
-### 1.2.4 (latest)
+### 1.3.0 (latest)
 
-Changes since 1.2.3:
+Changes since 1.2.4:
+
+- Studio layout: a scrollable workbench on the left (script queue, axes with colour
+  dots and `All` / `L0 only`, visual style, palette, export presets) and a large
+  preview on the right with a floating toolbar.
+- Three visual styles: *Gradient curve* (default), *Mirrored wave* and
+  *Classic hybrid*.
+- Four palettes: `Classic`, `Sunset`, `Cyber Neon` and `funlib (absolute speed)`.
+- Canvas background switch (`Dark` / `Light` / `Checker`), zoom readout and `Fit`.
+- Changing axes, style, palette or opacity redraws after 140 ms; `F5` still redraws
+  immediately.
+- Default output width is now 1920 px (six axes: 1920×796 or 1920×628).
+- Transparent exports below 40 % opacity get a dark capsule behind the stats.
+- Row rendering is NumPy + Pillow at 2× supersampling.
+- The packaged exe is a single file again; still no installer.
+
+### 1.2.4
 
 - The heat band replays funlib's gradient: peaks only, segments merged to ≥ 1 s,
   zero-speed anchors at both ends and sRGB interpolation between stops. It keeps
@@ -176,14 +192,6 @@ Changes since 1.2.3:
   in seconds plus `durationTime`. @eroscripts/funlib reads it back with the right
   axes and stats. vib / pump axes are kept too.
 - Folder input scans subfolders.
-
-### 1.2.3
-
-- Merged `.funscript` writes `{at, pos}` action objects and a duration in seconds.
-  Files merged with 1.2.2 or older load as a script that never moves — regenerate
-  them.
-- Checks assert the merged structure: `{at, pos}` objects, monotonic timestamps,
-  positions 0–100, duration in seconds.
 
 ## Notes
 
